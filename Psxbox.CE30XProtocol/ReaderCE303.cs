@@ -43,6 +43,8 @@ public class ReaderCE303(IStream stream,
     public override int LoadProfilePeriodInMinutes =>
         averagingIntervalMinutes ?? GetAveragingIntervalAsync().GetAwaiter().GetResult();
 
+    public override Task PrepareLoadProfileAsync() => GetAveragingIntervalAsync();
+
     /// <summary>Kunlik profil yozuvlari soni = 1440 / TAVER.</summary>
     public override int LoadProfileCountPerRequest => 1440 / LoadProfilePeriodInMinutes;
 

@@ -14,25 +14,25 @@ public static class ModbusHelpers
     public const byte WriteMultipleRegistersFunc = 0x10;
 
 
-    public static async Task<byte> ReadSlaveId(IStream stream, ushort slaveId)
+    public static async Task<byte> ReadSlaveId(IStream stream, ushort slaveId, CancellationToken cancellationToken = default)
     {
-        var slave = await stream.ReadAsync();
+        var slave = await stream.ReadAsync(cancellationToken).ConfigureAwait(false);
 
         if (slave != slaveId)
             throw new Exception($"Invalid slave id, expected: {slaveId}, actual: {slave}");
         return slave;
     }
 
-    public static async Task<byte> ReadFunction(IStream stream, byte requestFunc)
+    public static async Task<byte> ReadFunction(IStream stream, byte requestFunc, CancellationToken cancellationToken = default)
     {
-        var actualFunc = await stream.ReadAsync();
+        var actualFunc = await stream.ReadAsync(cancellationToken).ConfigureAwait(false);
         if (actualFunc != requestFunc)
         {
             var msg = $"Invalid function code, expected: {requestFunc}, actual: {actualFunc}";
 
             if (HasErrorResponse(requestFunc, actualFunc))
             {
-                var errCode = await stream.ReadAsync();
+                var errCode = await stream.ReadAsync(cancellationToken).ConfigureAwait(false);
                 string errMsg = ParseErrorCode(errCode);
 
                 msg += $" - {errMsg}";

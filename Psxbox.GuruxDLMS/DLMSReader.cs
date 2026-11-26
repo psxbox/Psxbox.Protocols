@@ -31,10 +31,20 @@ namespace Gurux.DLMS.Reader
             InvocationCounter = invocationCounter;
         }
 
+        /// <summary>
+        /// Har yozishdan keyingi qo'shimcha pauza (ms). Standart 0: javob baribir
+        /// <see cref="IStream"/> channel'ida yig'iladi va ReceiveAsync uni kutadi, shuning uchun
+        /// avvalgi qat'iy 200 ms har so'rovga faqat bo'sh kutish qo'shardi (Gurux'ning o'z
+        /// reader'ida ham bunday pauza yo'q). Yo'nalish almashishga vaqt talab qiladigan
+        /// modem/konverter uchun qurilma sozlamasidan berilishi mumkin.
+        /// </summary>
+        public int SendDelay { get; set; }
+
         private async Task SendAsync(byte[] data)
         {
             await _stream.WriteAsync(data).ConfigureAwait(false);
-            await Task.Delay(200).ConfigureAwait(false);
+            if (SendDelay > 0)
+                await Task.Delay(SendDelay).ConfigureAwait(false);
         }
 
         public async Task SNRMRequestAsync(CancellationToken ct = default)

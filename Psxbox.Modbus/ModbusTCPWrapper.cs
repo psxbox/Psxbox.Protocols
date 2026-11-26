@@ -82,7 +82,7 @@ public class ModbusTCPWrapper : IModbusWrapper
         // pass
     }
 
-    public async Task<byte[]> ReadResponse(IStream stream, byte slaveId, byte func, int responseSize, ushort transactionId)
+    public async Task<byte[]> ReadResponse(IStream stream, byte slaveId, byte func, int responseSize, ushort transactionId, CancellationToken cancellationToken = default)
     {
         byte[] transactionIdBytes = [
             (byte)(transactionId >> 8),
@@ -91,19 +91,19 @@ public class ModbusTCPWrapper : IModbusWrapper
             00
         ];
 
-        var head = await stream.ReadUntilAsync(transactionIdBytes);
+        var head = await stream.ReadUntilAsync(transactionIdBytes, cancellationToken);
 
         if (head.Length != transactionIdBytes.Length)
         {
             throw new Exception("Invalid transaction id");
         }
 
-        ushort length = (ushort)((await stream.ReadAsync().ConfigureAwait(false)) << 8 | (await stream.ReadAsync().ConfigureAwait(false)));
-        var slaveIdRead = await ModbusHelpers.ReadSlaveId(stream, slaveId);
-        var funcRead = await ModbusHelpers.ReadFunction(stream, func);
+        ushort length = (ushort)((await stream.ReadAsync(cancellationToken).ConfigureAwait(false)) << 8 | (await stream.ReadAsync(cancellationToken).ConfigureAwait(false)));
+        var slaveIdRead = await ModbusHelpers.ReadSlaveId(stream, slaveId, cancellationToken);
+        var funcRead = await ModbusHelpers.ReadFunction(stream, func, cancellationToken);
 
         byte[] response = new byte[length - 2];
-        int readedBytes = await stream.ReadAsync(response).ConfigureAwait(false);
+        int readedBytes = await stream.ReadAsync(response, cancellationToken).ConfigureAwait(false);
         if (readedBytes != length - 2)
         {
             throw new Exception($"Invalid response length, expected: {length + 6}, actual: {readedBytes + 8}");

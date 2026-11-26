@@ -52,16 +52,16 @@ public class ModbusRTUWrapper : IModbusWrapper
             throw new Exception($"Invalid CRC, expected: {crc:X4}, actual: {calculatedCrc:X4}");
     }
 
-    public async Task<byte[]> ReadResponse(IStream stream, byte slaveId, byte requestFunc, int responseSize, ushort transactionId)
+    public async Task<byte[]> ReadResponse(IStream stream, byte slaveId, byte requestFunc, int responseSize, ushort transactionId, CancellationToken cancellationToken = default)
     {
         // First read one byte to get slave id
-        byte slave = await ModbusHelpers.ReadSlaveId(stream, slaveId);
+        byte slave = await ModbusHelpers.ReadSlaveId(stream, slaveId, cancellationToken);
 
         // Second read one byte to get function code
-        var func = await ModbusHelpers.ReadFunction(stream, requestFunc);
+        var func = await ModbusHelpers.ReadFunction(stream, requestFunc, cancellationToken);
 
         byte[] lastBytes = new byte[responseSize - 2]; // Adjust size as needed
-        int readedBytes = await stream.ReadAsync(lastBytes).ConfigureAwait(false);
+        int readedBytes = await stream.ReadAsync(lastBytes, cancellationToken).ConfigureAwait(false);
         if (readedBytes != responseSize - 2)
             throw new Exception($"Invalid response length, expected: {responseSize - 2}, actual: {readedBytes}");
         byte[] response = [slave, func, .. lastBytes];

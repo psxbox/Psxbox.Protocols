@@ -85,10 +85,10 @@ public class ModbusAsciiWrapper : IModbusWrapper
             throw new Exception($"Invalid LRC, calculated: {lrc:X2}, actual: {response[^1]}");
     }
 
-    public async Task<byte[]> ReadResponse(IStream stream, byte slaveId, byte func, int responseSize, ushort transactionId)
+    public async Task<byte[]> ReadResponse(IStream stream, byte slaveId, byte func, int responseSize, ushort transactionId, CancellationToken cancellationToken = default)
     {
-        await stream.ReadUntilAsync(':').ConfigureAwait(false);
-        var response = await stream.ReadUntilAsync(END).ConfigureAwait(false);
+        await stream.ReadUntilAsync([(byte)':'], cancellationToken).ConfigureAwait(false);
+        var response = await stream.ReadUntilAsync(END, cancellationToken).ConfigureAwait(false);
         var respBytes = Converters.HexStringToByteArray(Encoding.ASCII.GetString(response[..^2]));
         var actualFunc = respBytes[1];
 

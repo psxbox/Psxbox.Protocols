@@ -23,6 +23,8 @@ public class ReaderCE208(IStream stream,
     public override int LoadProfilePeriodInMinutes => 1440 / 
         (_recordsPerDay ?? GetRecordsPerDay().GetAwaiter().GetResult()); // TODO: Asinxron bo'lishi kerak, lekin interfeysni o'zgartirish kerak
 
+    public override Task PrepareLoadProfileAsync() => GetRecordsPerDay();
+
     public override int LoadProfileCountPerRequest => 
         _recordsPerDay ?? GetRecordsPerDay().GetAwaiter().GetResult(); // TODO: Asinxron bo'lishi kerak, lekin interfeysni o'zgartirish kerak
 

@@ -103,6 +103,14 @@ public interface IReader : IDisposable
     int LoadProfileCountPerRequest { get; }
 
     /// <summary>
+    /// Profil parametrlarini (interval / kunlik yozuvlar soni) hisoblagichdan asinxron o'qib keshlaydi.
+    /// <see cref="LoadProfilePeriodInMinutes"/> va <see cref="LoadProfileCountPerRequest"/> sinxron
+    /// property'lar: keshlanmagan bo'lsa ular I/O ni sync-over-async bilan bajaradi va thread pool
+    /// thread'ini javob kelguncha bloklaydi. Shuning uchun ulardan oldin shu metod chaqirilishi kerak.
+    /// </summary>
+    Task PrepareLoadProfileAsync() => Task.CompletedTask;
+
+    /// <summary>
     /// Arhiv yozuvlari sanalarini o'qish
     /// </summary>
     /// <param name="func">Funksiya. Bu yerda LST01, LST02, LST03, LST04 kabi funksiyalarni ishlatish

@@ -17,6 +17,9 @@ public abstract class BaseReader(IStream stream, string id, string password = "7
     abstract public int LoadProfilePeriodInMinutes { get; }
     abstract public int LoadProfileCountPerRequest { get; }
 
+    /// <inheritdoc cref="IReader.PrepareLoadProfileAsync"/>
+    public virtual Task PrepareLoadProfileAsync() => Task.CompletedTask;
+
     /// <summary>
     /// Energomera hisoblagichlari O'zbekiston vaqt mintaqasida (UTC+5) ishlaydi.
     /// Arxiv sanalari shu offset bilan DateTimeOffset'ga o'tkaziladi.
