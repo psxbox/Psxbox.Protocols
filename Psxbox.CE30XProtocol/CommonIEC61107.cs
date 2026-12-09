@@ -1,12 +1,12 @@
-﻿using Psxbox.Streams;
-using Psxbox.Utils;
-using System.Buffers;
+﻿using System.Buffers;
 using System.Text;
 using System.Text.RegularExpressions;
+using Psxbox.Streams;
+using Psxbox.Utils;
 
 namespace Psxbox.CE30XProtocol
 {
-    public static class CommonIEC61107
+    public static partial class CommonIEC61107
     {
         public const byte SOH = 0x01;
         public const byte STX = 0x02;
@@ -30,48 +30,48 @@ namespace Psxbox.CE30XProtocol
 
             // O'lchamni taxminiy hisoblash: SOH + cmd + STX + func + BBR + params + EBR + ETX + checksum
             int estimatedSize = 6 + cmdStr.Length + (function?.Length ?? 0) + (paramStr?.Length ?? 0);
-            
+
             var writer = new ArrayBufferWriter<byte>(estimatedSize);
             var span = writer.GetSpan(estimatedSize);
             int position = 0;
 
             // SOH
             span[position++] = SOH;
-            
+
             // Command
             int cmdBytes = Encoding.ASCII.GetBytes(cmdStr, span[position..]);
             position += cmdBytes;
-            
+
             // STX
             span[position++] = STX;
-            
+
             // Function
             if (function != null)
             {
                 int funcBytes = Encoding.ASCII.GetBytes(function, span[position..]);
                 position += funcBytes;
             }
-            
+
             // BBR
             span[position++] = BBR;
-            
+
             // Parameters
             if (paramStr != null)
             {
                 int paramBytes = Encoding.ASCII.GetBytes(paramStr, span[position..]);
                 position += paramBytes;
             }
-            
+
             // EBR + ETX
             span[position++] = EBR;
             span[position++] = ETX;
-            
+
             writer.Advance(position);
-            
+
             // Checksum hisoblash va qo'shish
             var written = writer.WrittenSpan;
             byte checksum = Calculators.Cacl7BitSum(written[1..]);
-            
+
             span = writer.GetSpan(1);
             span[0] = checksum;
             writer.Advance(1);
@@ -141,7 +141,7 @@ namespace Psxbox.CE30XProtocol
 
         public static IEnumerable<string> ParseResponseValues(string input)
         {
-            MatchCollection result = Regex.Matches(input, VALUES_REGEX_PATTERN);
+            MatchCollection result = ParseRegex().Matches(input);
             return result.Select(m => m.Groups[1].Value);
         }
 
@@ -172,7 +172,7 @@ namespace Psxbox.CE30XProtocol
             // "!Contains(func)" tekshiruvidan oldin ajratiladi. Ilgari faqat ERR18 shu
             // tarzda ishlangan; boshqa ERRxx kodlar generic "Kelgan javob noto'g'ri"
             // xatosi bilan tashlanardi va chaqiruvchi kod ERR kodini ajrata olmasdi.
-            var errMatch = Regex.Match(resultStr, @"ERR\d+");
+            var errMatch = ErrorRegex().Match(resultStr);
 
             if (errMatch.Success)
             {
@@ -203,13 +203,18 @@ namespace Psxbox.CE30XProtocol
                 var frame = await stream.ReadUntilAsync(ETX);
                 _ = await stream.ReadAsync(); // freymdan keyingi checksum bayti
                 var text = Encoding.ASCII.GetString(frame);
-                var errMatch = Regex.Match(text, @"ERR\d+");
+                var errMatch = ErrorRegex().Match(text);
                 var err = errMatch.Success ? errMatch.Value : text;
                 throw new IecQueryException($"So'rov: {Encoding.ASCII.GetString(sendData)}, Xato: {err}");
             }
 
             throw new Exception($"So'rov: {Encoding.ASCII.GetString(sendData)}, Kutilmagan javob: 0x{first:X2}");
         }
+
+        [GeneratedRegex(@"ERR\d+")]
+        private static partial Regex ErrorRegex();
+        [GeneratedRegex(VALUES_REGEX_PATTERN)]
+        private static partial Regex ParseRegex();
     }
 
     [Serializable]
