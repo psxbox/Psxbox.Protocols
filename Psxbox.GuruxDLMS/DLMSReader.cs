@@ -655,6 +655,215 @@ namespace Gurux.DLMS.Reader
             }
         }
 
+        // ====================== GXDLMSReader'dan ko'chirilgan amallar (async) ======================
+
+        /// <summary>
+        /// Hisoblagich proshivkasini yangilash (DLMS Image Transfer, IEC 62056-6-2 bosqichlari).
+        /// Sync GXDLMSReader.ImageUpdate'dan ko'chirildi.
+        /// </summary>
+        /// <param name="target">Image transfer obyekti.</param>
+        /// <param name="identification">Rasm identifikatori.</param>
+        /// <param name="image">Yangi proshivka.</param>
+        public async Task ImageUpdateAsync(GXDLMSImageTransfer target, byte[] identification, byte[] image,
+            CancellationToken ct = default)
+        {
+            GXReplyData reply = new();
+
+            // Image transfer yoqilganmi
+            await ReadDataBlockAsync(Client.Read(target, 5), reply, ct).ConfigureAwait(false);
+            Client.UpdateValue(target, 5, reply.Value);
+            if (!target.ImageTransferEnabled)
+                throw new Exception("Image transfer is not enabled");
+
+            // 1: blok o'lchami
+            reply.Clear();
+            await ReadDataBlockAsync(Client.Read(target, 2), reply, ct).ConfigureAwait(false);
+            Client.UpdateValue(target, 2, reply.Value);
+
+            // 2: uzatishni boshlash
+            reply.Clear();
+            await ReadDataBlockAsync(target.ImageTransferInitiate(Client, identification, image.Length), reply, ct).ConfigureAwait(false);
+
+            // 3: bloklarni uzatish
+            reply.Clear();
+            await ReadDataBlockAsync(target.ImageBlockTransfer(Client, image, out _), reply, ct).ConfigureAwait(false);
+
+            // 4: to'liqligini tekshirish
+            reply.Clear();
+            await ReadDataBlockAsync(Client.Read(target, 3), reply, ct).ConfigureAwait(false);
+            Client.UpdateValue(target, 3, reply.Value);
+
+            // 5: verifikatsiya
+            reply.Clear();
+            await ReadDataBlockAsync(target.ImageVerify(Client), reply, ct).ConfigureAwait(false);
+
+            // 6: faollashtirishdan oldin rasm ro'yxatda borligini tekshirish
+            reply.Clear();
+            await ReadDataBlockAsync(Client.Read(target, 7), reply, ct).ConfigureAwait(false);
+            Client.UpdateValue(target, 7, reply.Value);
+            bool found = target.ImageActivateInfo.Any(it => GuruxCommonCompat.EqualBytes(it.Identification, identification));
+
+            reply.Clear();
+            await ReadDataBlockAsync(Client.Read(target, 6), reply, ct).ConfigureAwait(false);
+            Client.UpdateValue(target, 6, reply.Value);
+            if (target.ImageTransferStatus != Gurux.DLMS.Objects.Enums.ImageTransferStatus.VerificationSuccessful)
+                throw new Exception("Image transfer status is " + target.ImageTransferStatus);
+
+            if (!found)
+                throw new Exception("Image not found.");
+
+            // 7: faollashtirish
+            reply.Clear();
+            await ReadDataBlockAsync(target.ImageActivate(Client), reply, ct).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Hisoblagichdagi obyektlar ro'yxatini (association view) o'qib <see cref="GXDLMSClient.Objects"/> ga yozadi.
+        /// Sync versiyadagi fayl keshi olib tashlandi — kerak bo'lsa chaqiruvchi saqlaydi.
+        /// </summary>
+        public async Task<GXDLMSObjectCollection> ReadAssociationViewAsync(CancellationToken ct = default)
+        {
+            GXReplyData reply = new();
+            await ReadDataBlockAsync(Client.GetObjectsRequest(), reply, ct).ConfigureAwait(false);
+            Client.ParseObjects(reply.Data, true);
+
+            // Short name referencing'da kirish huquqlari alohida o'qiladi
+            if (!Client.UseLogicalNameReferencing
+                && Client.Objects.FindBySN(0xFA00) is GXDLMSAssociationShortName sn
+                && sn.Version > 0)
+            {
+                await ReadAsync(sn, 3, ct).ConfigureAwait(false);
+            }
+
+            return Client.Objects;
+        }
+
+        /// <summary>
+        /// Register, ExtendedRegister va DemandRegister obyektlarining scaler/unit atributlarini o'qiydi
+        /// (avval <see cref="ReadAssociationViewAsync"/> chaqirilgan bo'lishi kerak).
+        /// Access xizmati → ReadList → bittalab, hisoblagich qo'llaganiga qarab.
+        /// </summary>
+        public async Task ReadScalersAndUnitsAsync(CancellationToken ct = default)
+        {
+            GXDLMSObjectCollection objs = Client.Objects.GetObjects(
+                [ObjectType.Register, ObjectType.ExtendedRegister, ObjectType.DemandRegister]);
+
+            // Access xizmati faqat general protection bilan
+            if ((Client.NegotiatedConformance & Conformance.Access) != 0 &&
+                (Client.Ciphering.Security == Security.None ||
+                 (Client.NegotiatedConformance & Conformance.GeneralProtection) != 0))
+            {
+                List<GXDLMSAccessItem> access = [];
+                foreach (GXDLMSObject it in objs)
+                {
+                    if ((it is GXDLMSRegister || it is GXDLMSExtendedRegister) && Client.CanRead(it, 3))
+                        access.Add(new GXDLMSAccessItem(AccessServiceCommandType.Get, it, 3));
+                    else if (it is GXDLMSDemandRegister && Client.CanRead(it, 4))
+                        access.Add(new GXDLMSAccessItem(AccessServiceCommandType.Get, it, 4));
+                }
+                await ReadByAccessAsync(access, ct).ConfigureAwait(false);
+            }
+            else if ((Client.NegotiatedConformance & Conformance.MultipleReferences) != 0)
+            {
+                List<KeyValuePair<GXDLMSObject, int>> list = [];
+                foreach (GXDLMSObject it in objs)
+                {
+                    if ((it is GXDLMSRegister || it is GXDLMSExtendedRegister) && Client.CanRead(it, 3))
+                        list.Add(new KeyValuePair<GXDLMSObject, int>(it, 3));
+                    if (it is GXDLMSDemandRegister && Client.CanRead(it, 4))
+                        list.Add(new KeyValuePair<GXDLMSObject, int>(it, 4));
+                }
+                if (list.Count != 0)
+                {
+                    try
+                    {
+                        await ReadListAsync(list, ct).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception)
+                    {
+                        // Hisoblagich ReadList'ni qo'llamadi — bittalab o'qishga o'tamiz
+                        Client.NegotiatedConformance &= ~Conformance.MultipleReferences;
+                    }
+                }
+            }
+
+            if ((Client.NegotiatedConformance & Conformance.MultipleReferences) == 0)
+            {
+                foreach (GXDLMSObject it in objs)
+                {
+                    try
+                    {
+                        if (it is GXDLMSRegister && Client.CanRead(it, 3))
+                            await ReadAsync(it, 3, ct).ConfigureAwait(false);
+                        if (it is GXDLMSDemandRegister && Client.CanRead(it, 4))
+                            await ReadAsync(it, 4, ct).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch
+                    {
+                        // Ba'zi hisoblagichlar (masalan Actaris SL7000) bu yerda xato qaytaradi — davom etamiz
+                    }
+                }
+            }
+        }
+
+        /// <summary>Barcha ProfileGeneric obyektlarining ustunlarini (capture objects, atribut 3) o'qiydi.</summary>
+        public async Task ReadProfileGenericColumnsAsync(CancellationToken ct = default)
+        {
+            foreach (GXDLMSObject it in Client.Objects.GetObjects(ObjectType.ProfileGeneric))
+            {
+                try
+                {
+                    await ReadAsync(it, 3, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception)
+                {
+                    // Keyingi profil bilan davom etamiz
+                }
+            }
+        }
+
+        /// <summary>
+        /// CompactData obyektini o'qib, qatorlarni o'qiladigan ko'rinishga keltiradi (capture objects,
+        /// template description, buffer). Sync versiya natijani konsolga chiqarardi — endi qaytaradi.
+        /// </summary>
+        public async Task<List<object>> ReadCompactDataAsync(GXDLMSCompactData it, CancellationToken ct = default)
+        {
+            if (Client.CanRead(it, 3))
+                await ReadAsync(it, 3, ct).ConfigureAwait(false);
+            if (Client.CanRead(it, 5))
+                await ReadAsync(it, 5, ct).ConfigureAwait(false);
+            if (Client.CanRead(it, 2))
+                await ReadAsync(it, 2, ct).ConfigureAwait(false);
+
+            List<DataType> types = [.. it.CaptureObjects.Select(c => c.Key.GetUIDataType(c.Value.AttributeIndex))];
+            List<object> rows = GXDLMSCompactData.GetData(it.TemplateDescription, it.Buffer);
+            foreach (GXStructure row in rows.Cast<GXStructure>())
+            {
+                for (int col = 0; col != types.Count; ++col)
+                {
+                    if (types[col] != DataType.None)
+                        row[col] = GXDLMSClient.ChangeType(row[col] as byte[], types[col]);
+                    else if (row[col] is GXArray or GXStructure)
+                        row[col] = GXDLMSTranslator.ValueToXml(row[col]);
+                    else if (row[col] is byte[] b)
+                        row[col] = GXDLMSTranslator.ToHex(b);
+                }
+            }
+            return rows;
+        }
+
         void WriteTrace(string line)
         {
             if (Trace > TraceLevel.Info)

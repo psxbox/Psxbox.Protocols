@@ -14,8 +14,8 @@ public static class StreamReceiveExtensions
         if (args.Eop != null)
         {
             terminator = args.Eop is Array arr
-                ? GXCommon.GetAsByteArray(arr.GetValue(0))
-                : GXCommon.GetAsByteArray(args.Eop);
+                ? GuruxCommonCompat.GetAsByteArray(arr.GetValue(0))
+                : GuruxCommonCompat.GetAsByteArray(args.Eop);
         }
 
         int waitTime = args.WaitTime;
@@ -56,7 +56,7 @@ public static class StreamReceiveExtensions
 
             byte[] result = dataList.ToArray();
             int readBytes;
-            object data = GXCommon.ByteArrayToObject(result, typeof(T), out readBytes);
+            object data = GuruxCommonCompat.ByteArrayToObject(result, typeof(T), out readBytes);
             args.Count = 0;
 
             if (args.Reply == null)

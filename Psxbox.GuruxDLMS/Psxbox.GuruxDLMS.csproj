@@ -8,10 +8,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Gurux.Common" Version="8.4.2503.602" />
-    <PackageReference Include="Gurux.DLMS" Version="9.0.2609.2201" />
-    <PackageReference Include="Gurux.Net" Version="8.4.2604.201" />
-    <PackageReference Include="Gurux.Serial" Version="8.4.2503.603" />
+    <PackageReference Include="Gurux.Common" Version="9.0.2612.1001" />
+    <PackageReference Include="Gurux.DLMS" Version="9.0.2612.701" />
   </ItemGroup>
 
   <ItemGroup>
