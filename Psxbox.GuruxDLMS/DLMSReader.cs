@@ -2,6 +2,8 @@ using Gurux.Common;
 using Gurux.DLMS.Enums;
 using Gurux.DLMS.Objects;
 using Gurux.DLMS.Secure;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Psxbox.GuruxDLMS;
 using Psxbox.Streams;
 using System.Diagnostics;
@@ -16,20 +18,28 @@ namespace Gurux.DLMS.Reader
         public int RetryCount = 3;
 
         private readonly IStream _stream;
-        private readonly TraceLevel Trace;
+        private readonly ILogger _logger;
         private readonly GXDLMSSecureClient Client;
         private readonly string InvocationCounter;
         private readonly SemaphoreSlim _semaphore = new(1, 1);
 
         public Action<object> OnNotification;
 
-        public DLMSReader(GXDLMSSecureClient client, IStream stream, TraceLevel trace, string invocationCounter)
+        /// <param name="trace">
+        /// Eskirgan, e'tiborga olinmaydi: chiqish endi <paramref name="logger"/> darajasi bilan boshqariladi
+        /// (protokol qadamlari — Debug, TX/RX kadrlari — Trace). Avval Console.WriteLine ishlatilardi.
+        /// </param>
+        /// <param name="logger">Berilmasa hech narsa yozilmaydi.</param>
+        public DLMSReader(GXDLMSSecureClient client, IStream stream, TraceLevel trace, string invocationCounter,
+            ILogger logger = null)
         {
-            Trace = trace;
             _stream = stream;
             Client = client;
             InvocationCounter = invocationCounter;
+            _logger = logger ?? NullLogger.Instance;
         }
+
+        private void LogLine(string message) => _logger.LogDebug("{Message}", message);
 
         /// <summary>
         /// Har yozishdan keyingi qo'shimcha pauza (ms). Standart 0: javob baribir
@@ -53,14 +63,14 @@ namespace Gurux.DLMS.Reader
             byte[] data = Client.SNRMRequest();
             if (data != null)
             {
-                if (Trace > TraceLevel.Info)
-                    Console.WriteLine("Send SNRM request." + GXCommon.ToHex(data, true));
+                if (_logger.IsEnabled(LogLevel.Debug))
+                    LogLine("Send SNRM request." + GXCommon.ToHex(data, true));
                 await ReadDataBlockAsync(data, reply, ct).ConfigureAwait(false);
-                if (Trace == TraceLevel.Verbose)
-                    Console.WriteLine("Parsing UA reply." + reply.ToString());
+                if (_logger.IsEnabled(LogLevel.Debug))
+                    LogLine("Parsing UA reply." + reply.ToString());
                 Client.ParseUAResponse(reply.Data);
-                if (Trace > TraceLevel.Info)
-                    Console.WriteLine("Parsing UA reply succeeded.");
+                if (_logger.IsEnabled(LogLevel.Debug))
+                    LogLine("Parsing UA reply succeeded.");
             }
         }
 
@@ -72,13 +82,13 @@ namespace Gurux.DLMS.Reader
             {
                 foreach (byte[] it in aarq)
                 {
-                    if (Trace > TraceLevel.Info)
-                        Console.WriteLine("Send AARQ request", GXCommon.ToHex(it, true));
+                    if (_logger.IsEnabled(LogLevel.Debug))
+                        LogLine("Send AARQ request " + GXCommon.ToHex(it, true));
                     reply.Clear();
                     await ReadDataBlockAsync(it, reply, ct).ConfigureAwait(false);
                 }
-                if (Trace > TraceLevel.Info)
-                    Console.WriteLine("Parsing AARE reply" + reply.ToString());
+                if (_logger.IsEnabled(LogLevel.Debug))
+                    LogLine("Parsing AARE reply" + reply.ToString());
                 Client.ParseAAREResponse(reply.Data);
                 reply.Clear();
                 if (Client.Authentication > Authentication.Low)
@@ -90,8 +100,8 @@ namespace Gurux.DLMS.Reader
                     }
                     Client.ParseApplicationAssociationResponse(reply.Data);
                 }
-                if (Trace > TraceLevel.Info)
-                    Console.WriteLine("Parsing AARE reply succeeded.");
+                if (_logger.IsEnabled(LogLevel.Debug))
+                    LogLine("Parsing AARE reply succeeded.");
             }
         }
 
@@ -119,24 +129,24 @@ namespace Gurux.DLMS.Reader
                     data = Client.SNRMRequest();
                     if (data != null)
                     {
-                        if (Trace > TraceLevel.Info)
-                            Console.WriteLine("Send SNRM request." + GXCommon.ToHex(data, true));
+                        if (_logger.IsEnabled(LogLevel.Debug))
+                            LogLine("Send SNRM request." + GXCommon.ToHex(data, true));
                         await ReadDataBlockAsync(data, reply, ct).ConfigureAwait(false);
-                        if (Trace == TraceLevel.Verbose)
-                            Console.WriteLine("Parsing UA reply." + reply.ToString());
+                        if (_logger.IsEnabled(LogLevel.Debug))
+                            LogLine("Parsing UA reply." + reply.ToString());
                         Client.ParseUAResponse(reply.Data);
-                        if (Trace > TraceLevel.Info)
-                            Console.WriteLine("Parsing UA reply succeeded.");
+                        if (_logger.IsEnabled(LogLevel.Debug))
+                            LogLine("Parsing UA reply succeeded.");
                     }
                     foreach (byte[] it in Client.AARQRequest())
                     {
-                        if (Trace > TraceLevel.Info)
-                            Console.WriteLine("Send AARQ request", GXCommon.ToHex(it, true));
+                        if (_logger.IsEnabled(LogLevel.Debug))
+                            LogLine("Send AARQ request " + GXCommon.ToHex(it, true));
                         reply.Clear();
                         await ReadDataBlockAsync(it, reply, ct).ConfigureAwait(false);
                     }
-                    if (Trace > TraceLevel.Info)
-                        Console.WriteLine("Parsing AARE reply" + reply.ToString());
+                    if (_logger.IsEnabled(LogLevel.Debug))
+                        LogLine("Parsing AARE reply" + reply.ToString());
                     try
                     {
                         Client.ParseAAREResponse(reply.Data);
@@ -144,7 +154,7 @@ namespace Gurux.DLMS.Reader
                         GXDLMSData d = new GXDLMSData(InvocationCounter);
                         await ReadAsync(d, 2, ct).ConfigureAwait(false);
                         Client.Ciphering.InvocationCounter = 1 + Convert.ToUInt32(d.Value);
-                        Console.WriteLine("Invocation counter: " + Convert.ToString(Client.Ciphering.InvocationCounter));
+                        LogLine("Invocation counter: " + Convert.ToString(Client.Ciphering.InvocationCounter));
                         reply.Clear();
                         await DisconnectAsync().ConfigureAwait(false);
                         if (Client.InterfaceType == InterfaceType.HdlcWithModeE)
@@ -202,8 +212,8 @@ namespace Gurux.DLMS.Reader
             await Task.Delay(1000, ct).ConfigureAwait(false);
 
             string data = "/?!\r\n";
-            if (Trace > TraceLevel.Info)
-                Console.WriteLine("IEC Sending:" + data);
+            if (_logger.IsEnabled(LogLevel.Debug))
+                LogLine("IEC Sending:" + data);
 
             ReceiveParameters<string> p = new ReceiveParameters<string>()
             {
@@ -225,8 +235,8 @@ namespace Gurux.DLMS.Reader
                     catch (Exception) { }
                     await DiscIECAsync(ct).ConfigureAwait(false);
                     string str = "Failed to receive reply from the device in given time.";
-                    if (Trace > TraceLevel.Info)
-                        Console.WriteLine(str);
+                    if (_logger.IsEnabled(LogLevel.Debug))
+                        LogLine(str);
                     await SendAsync(System.Text.Encoding.ASCII.GetBytes(data)).ConfigureAwait(false);
                     if (!await _stream.ReceiveAsync(p, ct).ConfigureAwait(false))
                         throw new Exception(str);
@@ -247,8 +257,8 @@ namespace Gurux.DLMS.Reader
                             await DiscIECAsync(ct).ConfigureAwait(false);
                         }
                         data = "Failed to receive reply from the device in given time.";
-                        if (Trace > TraceLevel.Info)
-                            Console.WriteLine(data);
+                        if (_logger.IsEnabled(LogLevel.Debug))
+                            LogLine(data);
                         throw new Exception(data);
                     }
                 }
@@ -258,8 +268,8 @@ namespace Gurux.DLMS.Reader
                 _semaphore.Release();
             }
 
-            if (Trace > TraceLevel.Info)
-                Console.WriteLine("IEC received: " + p.Reply);
+            if (_logger.IsEnabled(LogLevel.Debug))
+                LogLine("IEC received: " + p.Reply);
 
             int pos = 0;
             while (pos < p.Reply.Length && p.Reply[pos] != '/')
@@ -284,14 +294,14 @@ namespace Gurux.DLMS.Reader
                 '6' => 19200,
                 _ => throw new Exception("Unknown baud rate.")
             };
-            if (Trace > TraceLevel.Info)
-                Console.WriteLine(DateTime.Now.ToLongTimeString() + "\tBaudRate is : " + BaudRate.ToString());
+            if (_logger.IsEnabled(LogLevel.Debug))
+                LogLine("BaudRate is: " + BaudRate);
 
             byte controlCharacter = (byte)'2';
             byte ModeControlCharacter = (byte)'2';
             byte[] arr = new byte[] { 0x06, controlCharacter, (byte)baudrate, ModeControlCharacter, 13, 10 };
-            if (Trace > TraceLevel.Info)
-                Console.WriteLine(DateTime.Now.ToLongTimeString() + "\tMoving to mode E.", arr);
+            if (_logger.IsEnabled(LogLevel.Debug))
+                LogLine("Moving to mode E: " + GXCommon.ToHex(arr, true));
 
             await _semaphore.WaitAsync(ct).ConfigureAwait(false);
             try
@@ -303,8 +313,8 @@ namespace Gurux.DLMS.Reader
                 await _stream.ReceiveAsync(p, ct).ConfigureAwait(false);
                 if (p.Reply != null)
                 {
-                    if (Trace > TraceLevel.Info)
-                        Console.WriteLine("Received: " + p.Reply);
+                    if (_logger.IsEnabled(LogLevel.Debug))
+                        LogLine("Received: " + p.Reply);
                 }
                 if (serial != null)
                 {
@@ -325,15 +335,13 @@ namespace Gurux.DLMS.Reader
 
         public async Task InitializeConnectionAsync(CancellationToken ct = default)
         {
-            Console.WriteLine("Standard: " + Client.Standard);
-            if (Client.Ciphering.Security != Security.None)
+            if (_logger.IsEnabled(LogLevel.Debug))
             {
-                Console.WriteLine("Security: " + Client.Ciphering.Security);
-                Console.WriteLine("System title: " + GXCommon.ToHex(Client.Ciphering.SystemTitle, true));
-                Console.WriteLine("Authentication key: " + GXCommon.ToHex(Client.Ciphering.AuthenticationKey, true));
-                Console.WriteLine("Block cipher key " + GXCommon.ToHex(Client.Ciphering.BlockCipherKey, true));
-                if (Client.Ciphering.DedicatedKey != null)
-                    Console.WriteLine("Dedicated key: " + GXCommon.ToHex(Client.Ciphering.DedicatedKey, true));
+                // Kalitlar (authentication, block cipher, dedicated) ataylab loglanmaydi — avval ular
+                // shifrlash yoqilgan har ulanishda konsolga ochiq chiqarilardi.
+                _logger.LogDebug("DLMS ulanish: standart {Standard}, xavfsizlik {Security}, system title {SystemTitle}",
+                    Client.Standard, Client.Ciphering.Security,
+                    Client.Ciphering.Security != Security.None ? GXCommon.ToHex(Client.Ciphering.SystemTitle, true) : "-");
             }
             await UpdateFrameCounterAsync(ct).ConfigureAwait(false);
             await InitializeOpticalHeadAsync(ct).ConfigureAwait(false);
@@ -343,15 +351,15 @@ namespace Gurux.DLMS.Reader
             {
                 foreach (byte[] it in Client.AARQRequest())
                 {
-                    if (Trace > TraceLevel.Info)
-                        Console.WriteLine("Send AARQ request " + GXCommon.ToHex(it, true));
+                    if (_logger.IsEnabled(LogLevel.Debug))
+                        LogLine("Send AARQ request " + GXCommon.ToHex(it, true));
                     reply.Clear();
                     await ReadDataBlockAsync(it, reply, ct).ConfigureAwait(false);
                 }
-                if (Trace > TraceLevel.Info)
-                    Console.WriteLine("Parsing AARE reply" + reply.ToString());
+                if (_logger.IsEnabled(LogLevel.Debug))
+                    LogLine("Parsing AARE reply" + reply.ToString());
                 Client.ParseAAREResponse(reply.Data);
-                Console.WriteLine("Conformance: " + Client.NegotiatedConformance);
+                _logger.LogDebug("Conformance: {Conformance}", Client.NegotiatedConformance);
                 reply.Clear();
                 if (Client.Authentication > Authentication.Low)
                 {
@@ -362,8 +370,8 @@ namespace Gurux.DLMS.Reader
                     }
                     Client.ParseApplicationAssociationResponse(reply.Data);
                 }
-                if (Trace > TraceLevel.Info)
-                    Console.WriteLine("Parsing AARE reply succeeded.");
+                if (_logger.IsEnabled(LogLevel.Debug))
+                    LogLine("Parsing AARE reply succeeded.");
             }
         }
 
@@ -398,7 +406,7 @@ namespace Gurux.DLMS.Reader
                 {
                     if (!reply.IsStreaming())
                     {
-                        WriteTrace("TX:\t" + DateTime.Now.ToLongTimeString() + "\t" + GXCommon.ToHex(data, true));
+                        if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace("TX: {Frame}", GXCommon.ToHex(data, true));
                         p.Reply = null;
                         await SendAsync(data).ConfigureAwait(false);
                     }
@@ -409,7 +417,7 @@ namespace Gurux.DLMS.Reader
                             throw new Exception("Failed to receive reply from the device in given time.");
                         if (p.Eop == null)
                             p.Count = 1;
-                        Debug.WriteLine("Data send failed. Try to resend " + pos.ToString() + "/3");
+                        _logger.LogDebug("Javob kelmadi, qayta yuborish {Attempt}/{Max}", pos, RetryCount);
                     }
                 }
                 rd = new GXByteBuffer(p.Reply);
@@ -426,14 +434,14 @@ namespace Gurux.DLMS.Reader
                                 if (notify.PrimeDc != null)
                                 {
                                     OnNotification?.Invoke(notify.PrimeDc);
-                                    Console.WriteLine(notify.PrimeDc);
+                                    LogLine(Convert.ToString(notify.PrimeDc));
                                 }
                                 else
                                 {
                                     GXDLMSTranslator t = new GXDLMSTranslator(TranslatorOutputType.SimpleXml);
                                     t.DataToXml(notify.Data, out string xml);
                                     OnNotification?.Invoke(xml);
-                                    Console.WriteLine(xml);
+                                    LogLine(xml);
                                 }
                                 notify.Clear();
                                 continue;
@@ -447,14 +455,14 @@ namespace Gurux.DLMS.Reader
                                 throw new Exception("Failed to receive reply from the device in given time.");
                             p.Reply = null;
                             await SendAsync(data).ConfigureAwait(false);
-                            Debug.WriteLine("Data send failed. Try to resend " + pos.ToString() + "/3");
+                            _logger.LogDebug("Javob kelmadi, qayta yuborish {Attempt}/{Max}", pos, RetryCount);
                         }
                         rd.Set(p.Reply);
                     }
                 }
                 catch (Exception)
                 {
-                    WriteTrace("RX:\t" + DateTime.Now.ToLongTimeString() + "\t" + rd);
+                    if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace("RX: {Frame}", rd.ToString());
                     throw;
                 }
             }
@@ -462,7 +470,7 @@ namespace Gurux.DLMS.Reader
             {
                 _semaphore.Release();
             }
-            WriteTrace("RX:\t" + DateTime.Now.ToLongTimeString() + "\t" + rd);
+            if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace("RX: {Frame}", rd.ToString());
             if (reply.Error != 0)
             {
                 if (reply.Error == (short)ErrorCode.Rejected)
@@ -524,7 +532,7 @@ namespace Gurux.DLMS.Reader
             }
             else
             {
-                Console.WriteLine("Can't read " + it.ToString() + ". Not enought acccess rights.");
+                _logger.LogWarning("{Object} atribut {Attribute} o'qilmadi: kirish huquqi yetarli emas", it, attributeIndex);
             }
             return null;
         }
@@ -609,8 +617,8 @@ namespace Gurux.DLMS.Reader
             {
                 try
                 {
-                    if (Trace > TraceLevel.Info)
-                        Console.WriteLine("Disconnecting from the meter.");
+                    if (_logger.IsEnabled(LogLevel.Debug))
+                        LogLine("Disconnecting from the meter.");
                     try
                     {
                         await ReleaseAsync().ConfigureAwait(false);
@@ -629,8 +637,8 @@ namespace Gurux.DLMS.Reader
             {
                 try
                 {
-                    if (Trace > TraceLevel.Info)
-                        Console.WriteLine("Release from the meter.");
+                    if (_logger.IsEnabled(LogLevel.Debug))
+                        LogLine("Release from the meter.");
                     if (Client.InterfaceType == InterfaceType.WRAPPER ||
                         (Client.Ciphering.Security != (byte)Security.None &&
                         !Client.PreEstablishedConnection))
@@ -641,7 +649,7 @@ namespace Gurux.DLMS.Reader
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine("Release failed. " + ex.Message);
+                    _logger.LogWarning("DLMS release bajarilmadi: {Error}", ex.Message);
                 }
             }
         }
@@ -864,10 +872,5 @@ namespace Gurux.DLMS.Reader
             return rows;
         }
 
-        void WriteTrace(string line)
-        {
-            if (Trace > TraceLevel.Info)
-                Console.WriteLine(line);
-        }
     }
 }

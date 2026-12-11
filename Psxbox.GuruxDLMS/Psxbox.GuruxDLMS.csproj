@@ -10,6 +10,7 @@
   <ItemGroup>
     <PackageReference Include="Gurux.Common" Version="9.0.2612.1001" />
     <PackageReference Include="Gurux.DLMS" Version="9.0.2612.701" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
   </ItemGroup>
 
   <ItemGroup>
