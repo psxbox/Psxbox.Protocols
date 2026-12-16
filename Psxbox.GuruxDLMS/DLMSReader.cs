@@ -375,7 +375,14 @@ namespace Gurux.DLMS.Reader
             }
         }
 
-        public async Task ReadDLMSPacketAsync(byte[] data, GXReplyData reply, CancellationToken ct = default)
+        public Task ReadDLMSPacketAsync(byte[] data, GXReplyData reply, CancellationToken ct = default)
+            => ReadDLMSPacketAsync(data, reply, 0, ct);
+
+        /// <param name="rejectedRetries">
+        /// "Rejected" javobidan keyin necha marta qayta yuborilgani. Ilgari bu chegarasiz rekursiya edi:
+        /// hisoblagich doim rad etsa, o'qish to'xtamasdi.
+        /// </param>
+        private async Task ReadDLMSPacketAsync(byte[] data, GXReplyData reply, int rejectedRetries, CancellationToken ct)
         {
             if (data == null && !reply.IsStreaming())
                 return;
@@ -473,10 +480,12 @@ namespace Gurux.DLMS.Reader
             if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace("RX: {Frame}", rd.ToString());
             if (reply.Error != 0)
             {
-                if (reply.Error == (short)ErrorCode.Rejected)
+                if (reply.Error == (short)ErrorCode.Rejected && rejectedRetries + 1 < RetryCount)
                 {
+                    _logger.LogDebug("Hisoblagich rad etdi (Rejected), qayta yuborish {Attempt}/{Max}",
+                        rejectedRetries + 1, RetryCount - 1);
                     await Task.Delay(1000, ct).ConfigureAwait(false);
-                    await ReadDLMSPacketAsync(data, reply, ct).ConfigureAwait(false);
+                    await ReadDLMSPacketAsync(data, reply, rejectedRetries + 1, ct).ConfigureAwait(false);
                 }
                 else
                 {
