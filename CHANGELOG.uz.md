@@ -1,5 +1,37 @@
 # O'zgarishlar Tarixi
 
+## [3.0.0] - 2026-12-16
+
+### 💥 BREAKING
+
+- `GXDLMSReader` va `GXStream` olib tashlandi — `DLMSReader` (async, `IStream` bilan to'g'ridan-to'g'ri) ishlatiladi
+
+### ✨ Qo'shildi
+
+- CE208: hisoblagich soatini o'rnatish (`SetWatch`)
+- CE30X: `IReader.ParseArchiveTimestamp` va yuklama profili; CE303 yuklama profili (DATGR/TAVER/status), PHASE jurnali va `PhaseStatus` dekoderi; jurnal sig'imi IDENT versiyasidan; CE301 yoqildi; `GetPowerStatuses`; CE303 POWEP/POWEQ/COS_f/TAN_f
+- Mercury: `Open`ga ixtiyoriy urinishlar soni; `MercuryResponseException` (hisoblagich holat kodi bilan)
+- Modbus: standart exception kodlari nomlari (05, 06, 08, 0A, 0B), aniq `ModbusException`
+
+### 🐛 Tuzatildi
+
+- Mercury: xato yoki "ma'lumot yo'q" javobida to'liq timeout kutilmaydi, xatolar yutilmaydi; hisoblagich xato kodi qayta urinishsiz chiqariladi
+- DLMS: "Rejected" javobida qayta yuborish `RetryCount` bilan cheklandi (avval cheksiz rekursiya)
+- DLMS: `Console` o'rniga `ILogger`, shifrlash kalitlari loglanmaydi; sertifikat qidiruvi yangilandi
+- CE30X: qayta ulanish natijasi tekshiriladi (avtorizatsiyasiz sessiyada so'rov yuborilmaydi); `Dispose` stream bilan ishlamaydi, `DisposeAsync` sessiyani yopadi
+- CE303: DATGR sanalari nol'siz formatda ham o'qiladi; CE308 protokol audit tuzatishlari (PROFI/LST04/uStatRec/LNE hex); ERRxx ishlovi tiklandi
+
+### 🚀 Optimallashtirildi
+
+- DLMS qat'iy kutishsiz, Gurux 9 ga o'tish; CE30X async profil; Modbus `CancellationToken` qo'llab-quvvatlashi
+- CE30X'da Ordinal taqqoslash, TE73'da `FrozenDictionary`
+
+### 🔄 O'zgartirildi
+
+- `Microsoft.Extensions.Logging.Abstractions` 11.0.1 va boshqa NuGet paketlar yangilandi
+
+---
+
 ## [2.2.0] - 2026-07-27
 
 ### ✨ Qo'shildi
