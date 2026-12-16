@@ -5,7 +5,7 @@ using System.Globalization;
 
 namespace Psxbox.CE30XProtocol;
 
-public abstract class BaseReader(IStream stream, string id, string password = "777777", ILogger? logger = null) : IDisposable
+public abstract class BaseReader(IStream stream, string id, string password = "777777", ILogger? logger = null) : IDisposable, IAsyncDisposable
 {
     protected readonly IStream stream = stream;
     protected readonly string id = id;
@@ -97,18 +97,14 @@ public abstract class BaseReader(IStream stream, string id, string password = "7
                 // Pastdagi SendWrite(func, paramArg) da xuddi shu mantiq bor edi.
                 throw;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 if (attempt == maxRetries - 1)
                 {
                     throw;
                 }
-                else
-                {
-                    await Disconnect();
-                    await Task.Delay(1000);
-                    await Connect();
-                }
+
+                await ReconnectOrThrow(ex);
             }
         }
 
@@ -179,27 +175,55 @@ public abstract class BaseReader(IStream stream, string id, string password = "7
                     throw;
                 }
 
-                await Disconnect();
-                await Task.Delay(1000);
-                await Connect();
+                await ReconnectOrThrow(ex);
             }
         }
     }
 
+    /// <summary>
+    /// Qayta urinishdan oldin sessiyani yangilaydi. <see cref="Connect"/> o'zi avval
+    /// <see cref="Disconnect"/> qiladi, shuning uchun bu yerda alohida Disconnect va pauza yo'q
+    /// (ilgari ikki marta Disconnect + 1 s pauza har urinishga 5 s dan ko'p qo'shardi).
+    /// Ulanib bo'lmasa, avtorizatsiyasiz sessiyada qayta so'rov yuborilmaydi.
+    /// </summary>
+    private async Task ReconnectOrThrow(Exception cause)
+    {
+        if (!await Connect())
+            throw new IOException($"Qayta ulanib bo'lmadi: {cause.Message}", cause);
+    }
+
+    /// <summary>
+    /// Stream bilan ishlamaydi. Ilgari bu yerda <c>Task.Run(Disconnect)</c> kutilmasdan yuborilardi:
+    /// u stream yopilgandan keyin yoki shu liniyadagi keyingi sessiya paytida yozib, 2 s dan keyin
+    /// uning buferini <see cref="IStream.Flush"/> qilishi mumkin edi. Sessiyani yopish uchun
+    /// <see cref="Disconnect"/> yoki <see cref="DisposeAsync"/> chaqiring.
+    /// </summary>
     protected virtual void Dispose(bool disposing)
     {
-        if (!disposedValue)
-        {
-            if (disposing)
-            {
-                Task.Run(Disconnect);
-            }
-            disposedValue = true;
-        }
+        disposedValue = true;
     }
 
     public void Dispose()
     {
+        Dispose(disposing: true);
+        GC.SuppressFinalize(this);
+    }
+
+    /// <summary>Sessiyani yopadi (Disconnect natijasi kutiladi), keyin obyektni bo'shatadi.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (!disposedValue)
+        {
+            try
+            {
+                await Disconnect().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                logger?.LogWarning(ex, "Disconnect xatosi: {ex}", ex.Message);
+            }
+        }
+
         Dispose(disposing: true);
         GC.SuppressFinalize(this);
     }
