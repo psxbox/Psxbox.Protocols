@@ -42,31 +42,63 @@ public class Mercury230Reader(IStream stream, ILogger? logger = null) : IReader
         }
     }
 
+    /// <summary>Hisoblagichning qisqa (holat) javobi: [manzil][holat][CRC][CRC].</summary>
+    private const int StatusFrameLength = 4;
+
     /// <summary>
-    /// Sends a payload to the stream and gets the response.
+    /// So'rovni yuboradi va javobni o'qiydi.
     /// </summary>
-    /// <param name="payload">The payload to send.</param>
-    /// <param name="bytesRead">The number of bytes to read from the stream.</param>
-    /// <returns>The response from the stream.</returns>
-    /// <exception cref="Exception">An error occurred while writing to or reading from the stream.</exception>
+    /// <remarks>
+    /// <see cref="IStream.ReadAsync(byte[], CancellationToken)"/> buferni to'liq to'ldiradi yoki
+    /// <see cref="TimeoutException"/> tashlaydi. Hisoblagich xato yoki "ma'lumot yo'q" javobini
+    /// 4 baytda qaytaradi, shuning uchun avval 4 bayt o'qiladi: u to'g'ri holat freymi bo'lsa,
+    /// qolgan baytlar kutilmaydi (aks holda har urinish to'liq timeout kutar va xato kodi yo'qolar edi).
+    /// Xatolar endi yutilmaydi, chaqiruvchiga chiqadi.
+    /// </remarks>
+    /// <param name="payload">Yuboriladigan so'rov.</param>
+    /// <param name="bytesRead">To'liq javob uzunligi (baytlarda).</param>
+    /// <returns>To'liq javob yoki 4 baytli holat freymi.</returns>
     private async Task<byte[]> SendAndGet(byte[] payload, int bytesRead)
     {
         if (logger?.IsEnabled(LogLevel.Debug) == true)
             logger?.LogDebug("Request: {payload}", BitConverter.ToString(payload));
 
-        byte[] receivedData = new byte[bytesRead];
-        int readed = 0;
-        try
+        stream.Flush();
+        await stream.WriteAsync(payload).ConfigureAwait(false);
+
+        if (bytesRead <= StatusFrameLength)
         {
-            stream.Flush();
-            await stream.WriteAsync(payload);
-            readed = await stream.ReadAsync(receivedData);
+            var frame = new byte[bytesRead];
+            await stream.ReadAsync(frame).ConfigureAwait(false);
+            return frame;
         }
-        catch (Exception ex)
-        {
-            logger?.LogError(ex, "Error while SendAndGet: {ex}", ex.Message);
-        }
-        return receivedData[..readed];
+
+        var head = new byte[StatusFrameLength];
+        await stream.ReadAsync(head).ConfigureAwait(false);
+
+        if (IsStatusFrame(head, payload[0]))
+            return head;
+
+        var rest = new byte[bytesRead - StatusFrameLength];
+        await stream.ReadAsync(rest).ConfigureAwait(false);
+        return [.. head, .. rest];
+    }
+
+    /// <summary>
+    /// Freym hisoblagichning holat javobimi: manzil mos, holat kodi 0..5 oralig'ida va CRC to'g'ri.
+    /// Uchala shart birga uzun javobning boshini tasodifan holat freymi deb olishning oldini oladi.
+    /// </summary>
+    internal static bool IsStatusFrame(byte[] frame, byte address) =>
+        frame.Length == StatusFrameLength
+        && frame[0] == address
+        && frame[1] <= 0x05
+        && QueryBuilder.CheckSumIsTrue(frame);
+
+    /// <summary>Ma'lumot kutilgan joyda holat freymi kelsa, xato kodi bilan exception tashlaydi.</summary>
+    private static void ThrowIfStatusFrame(byte[] response, int expectedLength)
+    {
+        if (expectedLength > StatusFrameLength && response.Length == StatusFrameLength)
+            throw new MercuryResponseException(response[1]);
     }
 
     /// <summary>
@@ -93,6 +125,7 @@ public class Mercury230Reader(IStream stream, ILogger? logger = null) : IReader
             try
             {
                 resp = await SendAndGet(req, valueCount * 3 + 3);
+                ThrowIfStatusFrame(resp, valueCount * 3 + 3);
 
                 logger?.LogDebug("Response: {resp}", BitConverter.ToString(resp));
 
@@ -100,6 +133,11 @@ public class Mercury230Reader(IStream stream, ILogger? logger = null) : IReader
                 result = Parsers.ParsePhasesValues(paramNumber, resp[1..^2]);
 
                 break;
+            }
+            catch (MercuryResponseException)
+            {
+                // Hisoblagichning ataylab javobi: qayta urinish foydasiz
+                throw;
             }
             catch (System.Exception ex)
             {
@@ -148,6 +186,7 @@ public class Mercury230Reader(IStream stream, ILogger? logger = null) : IReader
             try
             {
                 response = await SendAndGet(req, 15);
+                ThrowIfStatusFrame(response, 15);
 
                 logger?.LogDebug("Response: {resp}", BitConverter.ToString(response));
 
@@ -159,6 +198,11 @@ public class Mercury230Reader(IStream stream, ILogger? logger = null) : IReader
                 }
                 result = Parsers.ParseData(data, 3, 4, byteOrder);
                 break;
+            }
+            catch (MercuryResponseException)
+            {
+                // Hisoblagichning ataylab javobi: qayta urinish foydasiz
+                throw;
             }
             catch (System.Exception ex)
             {
@@ -189,6 +233,7 @@ public class Mercury230Reader(IStream stream, ILogger? logger = null) : IReader
             try
             {
                 response = await SendAndGet(req, 19);
+                ThrowIfStatusFrame(response, 19);
                 logger?.LogDebug("Response: {resp}", BitConverter.ToString(response));
                 if (!QueryBuilder.CheckSumIsTrue(response)) throw new Exception("CRC is mismatch");
                 var data = response[1..^2];
@@ -200,6 +245,11 @@ public class Mercury230Reader(IStream stream, ILogger? logger = null) : IReader
 
                 result = (parsed[0] * scale, parsed[1] * scale, parsed[2] * scale, parsed[3] * scale);
                 break;
+            }
+            catch (MercuryResponseException)
+            {
+                // Hisoblagichning ataylab javobi: qayta urinish foydasiz
+                throw;
             }
             catch (System.Exception ex)
             {
@@ -249,8 +299,14 @@ public class Mercury230Reader(IStream stream, ILogger? logger = null) : IReader
                             noData = true;
                             break;
                         }
+                        ThrowIfStatusFrame(response, 19);
                         result = Parsers.ParseExtArray(response);
                         break;
+                    }
+                    catch (MercuryResponseException)
+                    {
+                        // Hisoblagichning ataylab javobi: qayta urinish foydasiz
+                        throw;
                     }
                     catch (System.Exception ex)
                     {
