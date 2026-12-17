@@ -99,25 +99,46 @@ namespace Psxbox.CE30XProtocol
             return msg[^1] == Calculators.Cacl7BitSum(msg[1..^1]);
         }
 
+        /// <summary>
+        /// Ulanishda tashlab o'tiladigan eskirgan kadrlar soni chegarasi.
+        /// Sekin hisoblagich timeout bo'lgan oldingi so'rovga ~20 s kechikib javob beradi va bu javob
+        /// qayta ulanish paytida keladi. Har bir o'qishning o'z timeout'i bor, chegara esa
+        /// kutishning cheksiz cho'zilishiga yo'l qo'ymaydi.
+        /// </summary>
+        public const int MaxStaleFrames = 4;
+
         public static async Task<bool> ConnectAndAuthorize(IStream stream, string id, string password = "")
         {
             var cmd = Encoding.ASCII.GetBytes($"/?{id}!\r\n");
             stream.Flush();
             await stream.WriteAsync(cmd);
+
+            // Identifikatsiya qatori ("/XXX...\r\n") kelguncha eskirgan qatorlarni tashlab o'tamiz.
             byte[] responce = await stream.ReadUntilAsync("\r\n");
-            if (responce.Length == 0) throw new("Javob kelmadi");
-            if (!responce.Contains((byte)'/'))
-                throw new($"Kelgan javob noto'g'ri: {Encoding.ASCII.GetString(responce)}");
+            for (int skipped = 0; !IsIdentification(responce); skipped++)
+            {
+                if (responce.Length == 0) throw new("Javob kelmadi");
+                if (skipped >= MaxStaleFrames)
+                    throw new($"Kelgan javob noto'g'ri: {Encoding.ASCII.GetString(responce)}");
+                responce = await stream.ReadUntilAsync("\r\n");
+            }
 
             cmd = Encoding.ASCII.GetBytes($"\u0006051\r\n");
             stream.Flush();
             await stream.WriteAsync(cmd);
-            responce = await stream.ReadUntilAsync(ETX);
-            _ = await stream.ReadAsync(); // read last checksum byte
-            var responceStr = Encoding.ASCII.GetString(responce);
 
-            if (!responceStr.Contains($"{(char)SOH}P0{(char)STX}", StringComparison.Ordinal))
-                throw new($"Kelgan javob noto'g'ri: {responceStr}");
+            // P0 kadri kelguncha boshqa (eskirgan) kadrlarni tashlab o'tamiz.
+            var p0 = $"{(char)SOH}P0{(char)STX}";
+            string responceStr;
+            for (int skipped = 0; ; skipped++)
+            {
+                responce = await stream.ReadUntilAsync(ETX);
+                _ = await stream.ReadAsync(); // read last checksum byte
+                responceStr = Encoding.ASCII.GetString(responce);
+                if (responceStr.Contains(p0, StringComparison.Ordinal)) break;
+                if (skipped >= MaxStaleFrames)
+                    throw new($"Kelgan javob noto'g'ri: {responceStr}");
+            }
 
             if (string.IsNullOrEmpty(password)) return true;
 
@@ -128,6 +149,20 @@ namespace Psxbox.CE30XProtocol
             if (responce.Length == 0) throw new("Kutilgan javob kelmadi!");
 
             return true;
+        }
+
+        /// <summary>
+        /// Qatorda identifikatsiya belgisi '/' bormi. Kadr oxiridagi ETX'dan keyingi BCC bayti
+        /// tasodifan '/' (0x2F) bo'lishi mumkin, shuning uchun ETX'dan keyin kelgan '/' hisoblanmaydi.
+        /// </summary>
+        private static bool IsIdentification(ReadOnlySpan<byte> line)
+        {
+            for (int i = 0; i < line.Length; i++)
+            {
+                if (line[i] == (byte)'/' && (i == 0 || line[i - 1] != ETX))
+                    return true;
+            }
+            return false;
         }
 
         public static async Task Disconnect(IStream stream)
