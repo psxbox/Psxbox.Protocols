@@ -107,6 +107,13 @@ namespace Psxbox.CE30XProtocol
         /// </summary>
         public const int MaxStaleFrames = 4;
 
+        /// <summary>
+        /// Tashlab o'tiladigan qatorlar soni chegarasi. Bitta eskirgan kadr ko'p qatorli bo'lishi mumkin
+        /// (masalan, tariflar bo'yicha energiya: "ET0PE(x)\r\n(t1)\r\n...(t5)\r\n"), shuning uchun
+        /// kadrlar STX bo'yicha alohida sanaladi, bu chegara esa faqat favqulodda himoya.
+        /// </summary>
+        public const int MaxStaleLines = 256;
+
         public static async Task<bool> ConnectAndAuthorize(IStream stream, string id, string password = "")
         {
             var cmd = Encoding.ASCII.GetBytes($"/?{id}!\r\n");
@@ -115,10 +122,11 @@ namespace Psxbox.CE30XProtocol
 
             // Identifikatsiya qatori ("/XXX...\r\n") kelguncha eskirgan qatorlarni tashlab o'tamiz.
             byte[] responce = await stream.ReadUntilAsync("\r\n");
-            for (int skipped = 0; !IsIdentification(responce); skipped++)
+            for (int lines = 1, frames = 0; !IsIdentification(responce); lines++)
             {
                 if (responce.Length == 0) throw new("Javob kelmadi");
-                if (skipped >= MaxStaleFrames)
+                frames += responce.AsSpan().Count(STX);
+                if (frames > MaxStaleFrames || lines > MaxStaleLines)
                     throw new($"Kelgan javob noto'g'ri: {Encoding.ASCII.GetString(responce)}");
                 responce = await stream.ReadUntilAsync("\r\n");
             }
