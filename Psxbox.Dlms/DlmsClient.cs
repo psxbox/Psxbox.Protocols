@@ -23,20 +23,32 @@ namespace Psxbox.Dlms;
 public sealed class DlmsClient : IAsyncDisposable
 {
     private readonly IDlmsTransport _transport;
+    private readonly Func<int, IDlmsTransport>? _transportFactory;
     private readonly ILogger _logger;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private int _invokeId;
 
+    // Shifrlangan assotsiatsiya holati
+    private bool _ciphered;
+    private byte[] _serverSystemTitle = [];
+    private uint? _lastServerInvocationCounter;
+
     public DlmsClient(IStream stream, DlmsClientSettings settings, ILogger? logger = null)
-        : this(new HdlcTransport(stream, settings.Hdlc, logger), settings, logger)
+        : this(new HdlcTransport(stream, settings.Hdlc, logger), settings, logger,
+            clientAddress => new HdlcTransport(stream, settings.Hdlc.WithClientAddress(clientAddress), logger))
     {
     }
 
-    public DlmsClient(IDlmsTransport transport, DlmsClientSettings settings, ILogger? logger = null)
+    /// <param name="transportFactory">
+    /// Boshqa mijoz manzili bilan transport yaratish (invocation counter'ni public client orqali o'qish uchun).
+    /// </param>
+    public DlmsClient(IDlmsTransport transport, DlmsClientSettings settings, ILogger? logger = null,
+        Func<int, IDlmsTransport>? transportFactory = null)
     {
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
         Settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _logger = logger ?? NullLogger.Instance;
+        _transportFactory = transportFactory;
         _transport.RetryCount = settings.RetryCount;
     }
 
@@ -56,8 +68,17 @@ public sealed class DlmsClient : IAsyncDisposable
         try
         {
             Association = null;
+            _ciphered = false;
+            _lastServerInvocationCounter = null;
+            var security = Settings.Security;
             var authentication = Settings.Authentication;
-            Hls.EnsureSupported(authentication);
+            Hls.EnsureSupported(authentication, ciphering: security is not null);
+            if (security is not null)
+            {
+                security.Validate(Settings.ClientSystemTitle);
+                if (security.ReadInvocationCounter)
+                    await ReadInvocationCounterCoreAsync(security, cancellationToken).ConfigureAwait(false);
+            }
             bool hls = Hls.IsHls(authentication);
             byte[]? clientChallenge = null;
             if (hls)
@@ -72,9 +93,16 @@ public sealed class DlmsClient : IAsyncDisposable
 
             await _transport.OpenAsync(cancellationToken).ConfigureAwait(false);
             var aarq = Acse.BuildAarq(authentication, hls ? clientChallenge : Settings.Password,
-                Settings.ProposedConformance, Settings.MaxReceivePduSize, Settings.ClientSystemTitle);
+                Settings.ProposedConformance, Settings.MaxReceivePduSize, Settings.ClientSystemTitle,
+                security is null ? null : Protect);
             var aare = await _transport.SendReceiveAsync(aarq, cancellationToken).ConfigureAwait(false);
-            var association = Acse.ParseAare(aare);
+            var association = Acse.ParseAare(aare, security is null ? null : UnprotectInitiate);
+            if (security is not null)
+            {
+                _serverSystemTitle = association.ServerSystemTitle
+                    ?? throw new DlmsCipheringException("Shifrlangan AARE da hisoblagich system title'i yo'q.");
+                _ciphered = true;
+            }
             if (association.ServerMechanism is { } m && m != authentication)
                 _logger.LogWarning("Hisoblagich boshqa autentifikatsiya mexanizmini qaytardi: {Server} (so'ralgan {Requested})", m, authentication);
             else if (hls)
@@ -109,8 +137,12 @@ public sealed class DlmsClient : IAsyncDisposable
             throw new DlmsAuthenticationException("HighSha256: AARE da hisoblagich system title'i yo'q.");
         var clientTitle = Settings.ClientSystemTitle ?? [];
 
-        var reply = Hls.ClientResponse(mechanism, Settings.Password, serverChallenge, clientChallenge,
-            clientTitle, serverTitle, Settings.ManufacturerHlsFunction);
+        var security = Settings.Security;
+        byte[] reply = mechanism == DlmsAuthentication.HighGmac
+            ? GloCipher.HlsGmac(serverChallenge, NextInvocationCounter(security!), clientTitle,
+                security!.BlockCipherKey, security.AuthenticationKey)
+            : Hls.ClientResponse(mechanism, Settings.Password, serverChallenge, clientChallenge,
+                clientTitle, serverTitle, Settings.ManufacturerHlsFunction);
 
         DlmsData? result;
         try
@@ -126,6 +158,18 @@ public sealed class DlmsClient : IAsyncDisposable
         }
 
         if (!Settings.VerifyServerHlsResponse) return;
+        if (mechanism == DlmsAuthentication.HighGmac)
+        {
+            // Javob: SC ‖ IC_S ‖ GMAC(SC ‖ AK ‖ CtoS), IV = server system title ‖ IC_S
+            var bytes = result?.Type == DlmsDataType.OctetString ? result.ToBytes() : [];
+            if (bytes.Length != 5 + GloCipher.TagLength)
+                throw new DlmsAuthenticationException("Hisoblagichning HLS-GMAC javobi noto'g'ri uzunlikda.");
+            uint serverIc = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(1));
+            var expectedGmac = GloCipher.HlsGmac(clientChallenge, serverIc, serverTitle, security!.BlockCipherKey, security.AuthenticationKey);
+            if (!CryptographicOperations.FixedTimeEquals(bytes, expectedGmac))
+                throw new DlmsAuthenticationException("Hisoblagichning HLS-GMAC javobi mos kelmadi: hisoblagich haqiqiyligi tasdiqlanmadi.");
+            return;
+        }
         var expected = Hls.ExpectedServerResponse(mechanism, Settings.Password, serverChallenge, clientChallenge,
             clientTitle, serverTitle, Settings.ManufacturerHlsFunction);
         if (result is null || result.Type != DlmsDataType.OctetString || !result.ToBytes().AsSpan().SequenceEqual(expected))
@@ -263,7 +307,7 @@ public sealed class DlmsClient : IAsyncDisposable
     /// <summary>GET so'rovini yuboradi; blokli javob bo'lsa barcha bloklarni yig'adi.</summary>
     private async Task<object> RequestGetAsync(byte[] request, byte invokeId, CancellationToken ct)
     {
-        var apdu = await _transport.SendReceiveAsync(request, ct).ConfigureAwait(false);
+        var apdu = await ExchangeAsync(request, ct).ConfigureAwait(false);
         var response = Xdlms.ParseGetResponse(apdu);
         CheckInvokeId(response.InvokeId, invokeId);
         if (response.Kind != GetResponseKind.WithDataBlock) return response;
@@ -280,7 +324,7 @@ public sealed class DlmsClient : IAsyncDisposable
             if (response.LastBlock) return new GetBlockResult([.. buffer], null);
 
             _logger.LogTrace("GET blok {Block} olindi ({Bytes} bayt), keyingisi so'ralmoqda", expected, buffer.Count);
-            apdu = await _transport.SendReceiveAsync(Xdlms.GetNext(invokeId, expected), ct).ConfigureAwait(false);
+            apdu = await ExchangeAsync(Xdlms.GetNext(invokeId, expected), ct).ConfigureAwait(false);
             response = Xdlms.ParseGetResponse(apdu);
             CheckInvokeId(response.InvokeId, invokeId);
             if (response.Kind != GetResponseKind.WithDataBlock)
@@ -326,7 +370,7 @@ public sealed class DlmsClient : IAsyncDisposable
     private async Task<DlmsData?> ActionCoreAsync(CosemMethod method, DlmsData? parameters, CancellationToken cancellationToken)
     {
         byte iid = NextInvokeId();
-        var apdu = await _transport.SendReceiveAsync(Xdlms.ActionNormal(iid, method, parameters), cancellationToken).ConfigureAwait(false);
+        var apdu = await ExchangeAsync(Xdlms.ActionNormal(iid, method, parameters), cancellationToken).ConfigureAwait(false);
         var (responseIid, result, ret) = Xdlms.ParseActionResponse(apdu);
         CheckInvokeId(responseIid, iid);
         if (result != ActionResult.Success)
@@ -338,6 +382,78 @@ public sealed class DlmsClient : IAsyncDisposable
 
     public Task<DlmsData?> ActionAsync(CosemMethod method, CancellationToken cancellationToken)
         => ActionAsync(method, null, cancellationToken);
+
+    // ====================== SHIFRLASH ======================
+
+    /// <summary>xDLMS so'rovini yuboradi; shifrlangan assotsiatsiyada glo-ciphering qo'llaydi.</summary>
+    private async Task<byte[]> ExchangeAsync(byte[] apdu, CancellationToken ct)
+    {
+        if (!_ciphered) return await _transport.SendReceiveAsync(apdu, ct).ConfigureAwait(false);
+        var response = await _transport.SendReceiveAsync(Protect(apdu), ct).ConfigureAwait(false);
+        if (response.Length > 0 && GloCipher.IsGloTag(response[0])) return Unprotect(response, _serverSystemTitle);
+        return response; // masalan, ochiq exception-response
+    }
+
+    private byte[] Protect(byte[] apdu)
+    {
+        var security = Settings.Security!;
+        return GloCipher.Protect(apdu, security.Policy, NextInvocationCounter(security), Settings.ClientSystemTitle,
+            security.BlockCipherKey, security.AuthenticationKey);
+    }
+
+    private byte[] UnprotectInitiate(byte[] gloApdu, byte[]? serverSystemTitle)
+        => Unprotect(gloApdu, serverSystemTitle ?? throw new DlmsCipheringException("Shifrlangan AARE da hisoblagich system title'i yo'q."));
+
+    private byte[] Unprotect(byte[] gloApdu, byte[] serverSystemTitle)
+    {
+        var security = Settings.Security!;
+        var (apdu, policy, ic) = GloCipher.Unprotect(gloApdu, serverSystemTitle, security.BlockCipherKey, security.AuthenticationKey);
+        if (policy != security.Policy)
+            _logger.LogDebug("Hisoblagich javobi boshqa xavfsizlik siyosati bilan: {Policy}", policy);
+        if (_lastServerInvocationCounter is uint last && ic <= last)
+            throw new DlmsCipheringException($"Hisoblagich invocation counter'i oshmadi ({ic} ≤ {last}): takroriy javob bo'lishi mumkin.");
+        _lastServerInvocationCounter = ic;
+        return apdu;
+    }
+
+    private static uint NextInvocationCounter(DlmsSecuritySettings security)
+    {
+        uint ic = security.InvocationCounter;
+        if (ic == uint.MaxValue) throw new DlmsCipheringException("Invocation counter tugadi: kalitlarni almashtirish kerak.");
+        security.InvocationCounter = ic + 1;
+        return ic;
+    }
+
+    /// <summary>
+    /// Invocation counter'ni public client (shifrlashsiz, parolsiz) orqali o'qiydi va
+    /// <see cref="DlmsSecuritySettings.InvocationCounter"/> ni o'qilgan qiymat + 1 qiladi.
+    /// </summary>
+    private async Task ReadInvocationCounterCoreAsync(DlmsSecuritySettings security, CancellationToken ct)
+    {
+        if (_transportFactory is null)
+            throw new InvalidOperationException("Invocation counter'ni o'qish uchun transport fabrikasi kerak (IStream konstruktori yoki transportFactory).");
+        var publicSettings = new DlmsClientSettings
+        {
+            Hdlc = Settings.Hdlc.WithClientAddress(security.PublicClientAddress),
+            RetryCount = Settings.RetryCount,
+            ProposedConformance = Settings.ProposedConformance,
+            MaxReceivePduSize = Settings.MaxReceivePduSize,
+        };
+        var publicClient = new DlmsClient(_transportFactory(security.PublicClientAddress), publicSettings, _logger);
+        try
+        {
+            await publicClient.ConnectAsync(ct).ConfigureAwait(false);
+            var value = await publicClient.GetAsync(new CosemAttribute(CosemClass.Data, security.InvocationCounterObis, 2), ct).ConfigureAwait(false);
+            long counter = value.ToInt64();
+            if (counter is < 0 or >= uint.MaxValue) throw new DlmsCipheringException($"Invocation counter noto'g'ri: {counter}.");
+            security.InvocationCounter = (uint)counter + 1;
+            _logger.LogDebug("Invocation counter o'qildi: {Counter}", counter);
+        }
+        finally
+        {
+            await publicClient.DisposeAsync().ConfigureAwait(false);
+        }
+    }
 
     // ====================== YORDAMCHILAR ======================
 

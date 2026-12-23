@@ -39,6 +39,12 @@ public sealed class DlmsClientSettings
     /// <summary>Testlar uchun: challenge generatori (standart: kriptografik tasodifiy).</summary>
     internal Func<int, byte[]>? ChallengeFactory { get; set; }
 
+    /// <summary>
+    /// Shifrlash (glo-ciphering, security suite 0). null — shifrlashsiz. Yoqilganda
+    /// <see cref="ClientSystemTitle"/> majburiy.
+    /// </summary>
+    public DlmsSecuritySettings? Security { get; set; }
+
     /// <summary>AARQ da taklif qilinadigan conformance.</summary>
     public Conformance ProposedConformance { get; set; } = Conformance.DefaultLn;
 

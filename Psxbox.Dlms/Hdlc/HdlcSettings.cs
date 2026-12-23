@@ -29,4 +29,17 @@ public sealed class HdlcSettings
 
     /// <summary>Har kadr yuborilgandan keyingi qo'shimcha pauza (ms) — yo'nalish almashadigan modemlar uchun.</summary>
     public int SendDelayMs { get; set; }
+
+    /// <summary>Boshqa mijoz manzili bilan nusxa.</summary>
+    public HdlcSettings WithClientAddress(int clientAddress) => new()
+    {
+        ClientAddress = clientAddress,
+        ServerAddress = ServerAddress,
+        MaxInfoTransmit = MaxInfoTransmit,
+        MaxInfoReceive = MaxInfoReceive,
+        WindowSize = WindowSize,
+        SendSnrmParameters = SendSnrmParameters,
+        ResponseTimeoutMs = ResponseTimeoutMs,
+        SendDelayMs = SendDelayMs,
+    };
 }

@@ -4,6 +4,7 @@
 
 ### ✨ Qo'shildi
 
+- `Psxbox.Dlms` 0.3.0: shifrlash — security suite 0 (AES-GCM-128), global kalitlar bilan glo-ciphering (AARQ/AARE, GET, ACTION, blokli uzatish), HLS-GMAC (mexanizm 5), invocation counter'ni public client orqali o'qish, takroriy javobdan himoya
 - `Psxbox.Dlms` 0.2.0: HLS autentifikatsiya (shifrlashsiz) — `High` (mexanizm 2, standart AES-128, o'z funksiyani ulash mumkin), `HighMd5`, `HighSha1`, `HighSha256`; hisoblagich javobi tekshiriladi, AARE dagi mexanizm logga yoziladi
 - Yangi `Psxbox.Dlms` loyihasi: o'z DLMS/COSEM mijozimiz (`IStream` ustida, Gurux'siz) — HDLC (1/2/4 baytli manzil, segmentatsiya), AARQ/AARE (None, LLS), GET (normal, with-list, blokli), profil oralig'i (range_descriptor), ACTION. `Psxbox.GuruxDLMS` hozircha o'zgarmaydi
 - `Psxbox.Dlms.Tests` va GitHub Actions CI (barcha loyihalarni yig'ish + testlar)

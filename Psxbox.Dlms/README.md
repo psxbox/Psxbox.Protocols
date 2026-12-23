@@ -3,12 +3,13 @@
 DLMS/COSEM (IEC 62056) mijoz kutubxonasi. `Psxbox.Streams` dagi `IStream` ustida ishlaydi,
 Gurux'ga bog'liq emas. Kod IEC 62056-46/-5-3/-6-2 va DLMS UA Green/Blue Book asosida yozilgan.
 
-## Imkoniyatlar (0.2.0)
+## Imkoniyatlar (0.3.0)
 
 | Qatlam | Bor | Hozircha yo'q |
 |---|---|---|
 | Kanal | HDLC (SNRM/UA, DISC, I/RR, ikki tomonlama segmentatsiya, 1/2/4 baytli server manzili, qayta yuborish) | Wrapper (TCP 4059), Mode E (IEC 62056-21) |
-| Assotsiatsiya | AARQ/AARE, LN, shifrlashsiz: `None`, `Low` (LLS), HLS `High` (2), `HighMd5` (3), `HighSha1` (4), `HighSha256` (6) | Shifrlash, HLS-GMAC (5), ECDSA (7), SN |
+| Assotsiatsiya | AARQ/AARE, LN: `None`, `Low` (LLS), HLS `High` (2), `HighMd5` (3), `HighSha1` (4), `HighGmac` (5, shifrlash bilan), `HighSha256` (6) | ECDSA (7), SN |
+| Shifrlash | Security suite 0 (AES-GCM-128), global kalitlar, glo-ciphering (GET/SET/ACTION), autentifikatsiya va/yoki shifrlash, invocation counter (public client orqali o'qish) | Dedicated key, general-ciphering, suite 1/2 |
 | Xizmatlar | GET normal, GET-with-list, blokli GET, selective access, ACTION normal, RLRQ (ixtiyoriy) | SET, blokli ACTION |
 | Ma'lumot | A-XDR: barcha COSEM turlari, compact-array, date-time | |
 
@@ -62,7 +63,30 @@ ga f(StoC) → hisoblagich f(CtoS) qaytaradi va mijoz uni tekshiradi (`VerifySer
   (challenge nol bilan 16 baytga to'ldirilib, AES-128 ECB). Hisoblagichda tekshirilmagan.
 - **3/4:** MD5/SHA-1(challenge ‖ kalit). **6:** SHA-256(kalit ‖ o'z ST ‖ boshqa ST ‖ boshqa challenge ‖ o'z challenge).
 - Hisoblagich AARE da boshqa mexanizm qaytarsa, ogohlantirish logga yoziladi va xato xabarida ko'rsatiladi.
-- СПОДЭС Konfigurator (client 48) odatda shifrlashni ham talab qiladi — u keyingi versiyada.
+
+## Shifrlash (СПОДЭС Konfigurator va h.k.)
+
+```csharp
+var settings = DlmsClientSettings.ForHdlc(48, 1, 12345, DlmsAuthentication.HighGmac);
+settings.ClientSystemTitle = clientSystemTitle;          // 8 bayt, majburiy
+settings.Security = new DlmsSecuritySettings
+{
+    BlockCipherKey = guek,                               // 16 bayt, konfiguratsiyadan
+    AuthenticationKey = gak,                             // 16 bayt, konfiguratsiyadan
+    Policy = SecurityPolicy.AuthenticatedEncrypted,      // standart
+    // ReadInvocationCounter = true (standart): ulanishdan oldin public client (16)
+    // orqali 0.0.43.1.0.255 o'qiladi va mijoz IC = o'qilgan + 1
+};
+await client.ConnectAsync(ct);
+```
+
+- AARQ: LN-with-ciphering konteksti, calling-AP-title, glo-initiateRequest; AARE dagi
+  glo-initiateResponse hisoblagich system title'i bilan ochiladi.
+- Assotsiatsiyadan keyingi GET/ACTION (blokli uzatish ham) glo-teglar bilan yuboriladi; javoblar
+  tekshiriladi, hisoblagich invocation counter'i oshmasa xato (takroriy javobdan himoya).
+- HighGmac: f(StoC) = SC ‖ IC ‖ GMAC(SC ‖ AK ‖ StoC); hisoblagich javobi ham tekshiriladi.
+- `DlmsSecuritySettings.InvocationCounter` har so'rovdan keyin oshadi — o'qish o'chirilgan bo'lsa
+  uni saqlab borish kerak. Kalitlarni kodda yoki logda saqlamang.
 
 ## Manzillar
 
@@ -86,6 +110,7 @@ deviation yozmaslik uchun `RangeIncludesDeviation = false`.
 - `DlmsActionException` — metod bajarilmadi
 - `DlmsAssociationException` — AARQ rad etildi (masalan, noto'g'ri parol: `AuthenticationFailure`)
 - `DlmsAuthenticationException` — HLS javobi rad etildi yoki hisoblagich javobi mos kelmadi
+- `DlmsCipheringException` — shifrlangan javob tekshiruvdan o'tmadi (kalit, system title, takroriy IC)
 - `DlmsServiceException` — exception-response / confirmed-service-error
 - `HdlcException` — FRMR/DM, ketma-ketlik buzilishi
 - `TimeoutException` — qayta yuborishlardan keyin ham javob yo'q

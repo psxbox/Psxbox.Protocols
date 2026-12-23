@@ -39,7 +39,7 @@ public enum Conformance : uint
 
 /// <summary>
 /// Autentifikatsiya mexanizmi (mechanism_id, Green Book). Qiymatlar MyGateway'dagi DLMSAuthentication
-/// bilan bir xil. HighGmac (5) va HighEcdsa (7) shifrlashni talab qiladi va hozircha qo'llanmaydi.
+/// bilan bir xil. HighGmac (5) shifrlash sozlamalari bilan ishlaydi; HighEcdsa (7) qo'llanmaydi.
 /// </summary>
 public enum DlmsAuthentication
 {
@@ -53,7 +53,7 @@ public enum DlmsAuthentication
     HighMd5 = 3,
     /// <summary>HLS SHA-1 (mexanizm 4).</summary>
     HighSha1 = 4,
-    /// <summary>HLS GMAC (mexanizm 5) — qo'llanmaydi.</summary>
+    /// <summary>HLS GMAC (mexanizm 5) — <see cref="DlmsClientSettings.Security"/> bilan.</summary>
     HighGmac = 5,
     /// <summary>HLS SHA-256 (mexanizm 6) — ikkala tomon system title'i kerak.</summary>
     HighSha256 = 6,
