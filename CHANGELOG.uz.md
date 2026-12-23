@@ -4,7 +4,7 @@
 
 ### ✨ Qo'shildi
 
-- TE73: ishorali qiymatlar (`signed`), hex registerlar (`0001FF00`), `AA` manzil niqobi
+- TE73: ishorali qiymatlar (`signed`, avvalgi `ignoreLastBit` o'rniga), hex registerlar (`0001FF00`), `AA` manzil niqobi
 
 ### 🐛 Tuzatildi
 

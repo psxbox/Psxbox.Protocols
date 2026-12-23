@@ -23,8 +23,7 @@ string power = await reader.ReadDataAsync("123456789012", "02030000", signed: tr
 |---|---|
 | `id` | 12 tagacha raqam; qisqasi chapdan nol bilan to'ldiriladi. `AA` juftligi — istalgan qiymat niqobi |
 | `register` | 8 ta hex belgi (DI3 DI2 DI1 DI0) |
-| `ignoreLastBit` | Yuqori (ishora) bitni tashlab yuboradi — natija doim musbat |
-| `signed` | Yuqori bit 1 bo'lsa natija manfiy; `ignoreLastBit` dan ustun |
+| `signed` | Yuqori bit ishora: 1 bo'lsa natija manfiy. Jadvaldagi "Ishorali" registerlarda yoqing |
 
 Natija kasr nuqtasiz qaytadi, uni register koeffitsiyentiga (Scale) ko'paytirish kerak.
 
