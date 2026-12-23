@@ -36,6 +36,20 @@ internal sealed class FakeMeter : IStream
     public Func<CosemAttribute, SelectiveAccess, DlmsData>? SelectiveHandler { get; set; }
     public Func<CosemMethod, DlmsData?, ActionResult>? ActionHandler { get; set; }
     public byte[]? Password { get; set; }
+
+    // ---------------- HLS ----------------
+    /// <summary>HLS mexanizmi (2..6); null — HLS yo'q.</summary>
+    public DlmsAuthentication? HlsMechanism { get; set; }
+    public byte[] HlsSecret { get; set; } = [];
+    public byte[] HlsServerChallenge { get; set; } = Convert.FromHexString("0102030405060708090A0B0C0D0E0F10");
+    public byte[]? ServerSystemTitle { get; set; }
+    /// <summary>Hisoblagich f(CtoS) o'rniga noto'g'ri qiymat qaytaradi (soxta hisoblagich).</summary>
+    public bool HlsWrongServerResponse { get; set; }
+    /// <summary>AARE da boshqa mexanizm ko'rsatish (null — so'ralganini).</summary>
+    public DlmsAuthentication? AareMechanismOverride { get; set; }
+    public byte[]? ReceivedClientChallenge { get; private set; }
+    public byte[]? ReceivedClientSystemTitle { get; private set; }
+    private bool _hlsPending;
     public Conformance Conformance { get; set; } = Conformance.DefaultLn;
     /// <summary>Hisoblagich yuboradigan maksimal ma'lumot maydoni (HDLC segmentatsiya).</summary>
     public int MaxInfoTransmit { get; set; } = 128;
@@ -183,6 +197,7 @@ internal sealed class FakeMeter : IStream
             case 0x60: return HandleAarq(apdu);
             case 0x62: Associated = false; return [0x63, 0x03, 0x80, 0x01, 0x00];
         }
+        if (_hlsPending && apdu[0] == 0xC3) return HandleHlsReply(apdu);
         if (!Associated) return [0xD8, 0x01, 0x01];
         return apdu[0] switch
         {
@@ -192,8 +207,47 @@ internal sealed class FakeMeter : IStream
         };
     }
 
+    private static Dictionary<byte, byte[]> ReadTopLevelTlv(byte[] apdu)
+    {
+        var fields = new Dictionary<byte, byte[]>();
+        int p = 2;
+        if (apdu[1] == 0x81) p = 3;
+        while (p < apdu.Length)
+        {
+            byte tag = apdu[p++];
+            int len = apdu[p++];
+            if (len == 0x81) len = apdu[p++];
+            fields[tag] = apdu[p..(p + len)];
+            p += len;
+        }
+        return fields;
+    }
+
     private byte[] HandleAarq(byte[] apdu)
     {
+        _hlsPending = false;
+        if (HlsMechanism is { } mech)
+        {
+            var fields = ReadTopLevelTlv(apdu);
+            byte requested = fields.TryGetValue(0x8B, out var mn) ? mn[^1] : (byte)0;
+            if (requested != (byte)mech)
+                return Hex.B("61 1F A1 09 06 07 60 85 74 05 08 01 01 A2 03 02 01 01 A3 05 A1 03 02 01 0B BE 06 04 04 0E 01 06 00");
+            var ac = fields[0xAC];
+            ReceivedClientChallenge = ac[2..(2 + ac[1])];
+            ReceivedClientSystemTitle = fields.TryGetValue(0xA6, out var a6) ? a6[2..(2 + a6[1])] : null;
+            _hlsPending = true;
+
+            var body = new List<byte>();
+            body.AddRange(Hex.B("A1 09 06 07 60 85 74 05 08 01 01 A2 03 02 01 00 A3 05 A1 03 02 01 0E"));
+            if (ServerSystemTitle is not null) body.AddRange([0xA4, (byte)(ServerSystemTitle.Length + 2), 0x04, (byte)ServerSystemTitle.Length, .. ServerSystemTitle]);
+            body.AddRange(Hex.B("88 02 07 80 89 07 60 85 74 05 08 02"));
+            body.Add((byte)(AareMechanismOverride ?? mech));
+            body.AddRange([0xAA, (byte)(HlsServerChallenge.Length + 2), 0x80, (byte)HlsServerChallenge.Length, .. HlsServerChallenge]);
+            uint cc = (uint)Conformance;
+            body.AddRange([0xBE, 0x10, 0x04, 0x0E, 0x08, 0x00, 0x06, 0x5F, 0x1F, 0x04, 0x00,
+                (byte)(cc >> 16), (byte)(cc >> 8), (byte)cc, 0x04, 0xC8, 0x00, 0x07]);
+            return [0x61, (byte)body.Count, .. body];
+        }
         if (Password is not null)
         {
             int i = Array.IndexOf(apdu, (byte)0xAC);
@@ -302,6 +356,55 @@ internal sealed class FakeMeter : IStream
         _blockOffset += size;
         if (last) _blockSource = null;
         return w.ToArray();
+    }
+
+    /// <summary>Test tomonida mustaqil yozilgan HLS funksiyalari (Green Book formulalari).</summary>
+    public static byte[] F(DlmsAuthentication mech, byte[] secret, byte[] challenge, byte[] ownTitle, byte[] otherTitle, byte[] ownChallenge)
+    {
+        switch (mech)
+        {
+            case DlmsAuthentication.High:
+                using (var aes = System.Security.Cryptography.Aes.Create())
+                {
+                    aes.Key = secret;
+                    var block = new byte[(challenge.Length + 15) / 16 * 16];
+                    challenge.CopyTo(block, 0);
+                    return aes.EncryptEcb(block, System.Security.Cryptography.PaddingMode.None);
+                }
+            case DlmsAuthentication.HighMd5: return System.Security.Cryptography.MD5.HashData([.. challenge, .. secret]);
+            case DlmsAuthentication.HighSha1: return System.Security.Cryptography.SHA1.HashData([.. challenge, .. secret]);
+            case DlmsAuthentication.HighSha256:
+                return System.Security.Cryptography.SHA256.HashData([.. secret, .. ownTitle, .. otherTitle, .. challenge, .. ownChallenge]);
+            default: throw new NotSupportedException();
+        }
+    }
+
+    private byte[] HandleHlsReply(byte[] apdu)
+    {
+        var r = new AxdrReader(apdu);
+        r.ReadByte(); r.ReadByte();
+        byte iid = r.ReadByte();
+        ushort cls = r.ReadUInt16();
+        var obis = ObisCode.FromBytes(r.ReadBytes(6));
+        sbyte m = unchecked((sbyte)r.ReadByte());
+        DlmsData? param = r.ReadByte() != 0 ? r.ReadData() : null;
+        if (cls != CosemClass.AssociationLN || obis != new ObisCode(0, 0, 40, 0, 0, 255) || m != 1 || param is null)
+            return [0xD8, 0x01, 0x01];
+
+        var mech = HlsMechanism!.Value;
+        var clientTitle = ReceivedClientSystemTitle ?? [];
+        var serverTitle = ServerSystemTitle ?? [];
+        // Mijoz yuborishi kerak: f(StoC); mijoz uchun "o'z" = client
+        var expected = F(mech, HlsSecret, HlsServerChallenge, clientTitle, serverTitle, ReceivedClientChallenge!);
+        if (!param.ToBytes().AsSpan().SequenceEqual(expected))
+            return [0xC7, 0x01, iid, (byte)ActionResult.ReadWriteDenied, 0x00];
+
+        _hlsPending = false;
+        Associated = true;
+        // Hisoblagich javobi: f(CtoS); hisoblagich uchun "o'z" = server
+        var reply = F(mech, HlsSecret, ReceivedClientChallenge!, serverTitle, clientTitle, HlsServerChallenge);
+        if (HlsWrongServerResponse) reply[0] ^= 0xFF;
+        return [0xC7, 0x01, iid, 0x00, 0x01, 0x00, 0x09, (byte)reply.Length, .. reply];
     }
 
     private byte[] HandleAction(byte[] apdu)
