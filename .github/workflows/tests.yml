@@ -1,0 +1,73 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      # Loyihalar ..\..\Psxbox.Streams ga murojaat qiladi (MyGateway'dagi submodule joylashuvi),
+      # shuning uchun bog'liq repolar yonma-yon olinadi.
+      - name: Checkout Psxbox.Protocols
+        uses: actions/checkout@v4
+        with:
+          path: Psxbox.Protocols
+
+      - name: Checkout Psxbox.Streams
+        uses: actions/checkout@v4
+        with:
+          repository: psxbox/Psxbox.Streams
+          path: Psxbox.Streams
+
+      - name: Checkout Psxbox.Utils
+        uses: actions/checkout@v4
+        with:
+          repository: psxbox/Psxbox.Utils
+          path: Psxbox.Utils
+
+      - name: Checkout Psxbox.MQTTClient
+        uses: actions/checkout@v4
+        with:
+          repository: psxbox/Psxbox.MQTTClient
+          path: Psxbox.MQTTClient
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Barcha loyihalarni yig'ish
+        working-directory: Psxbox.Protocols
+        run: |
+          for project in */*.csproj; do
+            echo "::group::$project"
+            dotnet build "$project" --configuration Release
+            echo "::endgroup::"
+          done
+
+      - name: Psxbox.Dlms testlari
+        working-directory: Psxbox.Protocols
+        run: >
+          dotnet test Psxbox.Dlms.Tests
+          --no-build --configuration Release
+          --logger "trx;LogFileName=dlms.trx"
+          --results-directory TestResults
+
+      - name: Natijalarni yuklash
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: Psxbox.Protocols/TestResults/*.trx
