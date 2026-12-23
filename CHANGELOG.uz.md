@@ -1,5 +1,20 @@
 # O'zgarishlar Tarixi
 
+## [Unreleased]
+
+### ✨ Qo'shildi
+
+- TE73: ishorali qiymatlar (`signed`), hex registerlar (`0001FF00`), `AA` manzil niqobi
+
+### 🐛 Tuzatildi
+
+- TE73: so'rov oldidan DL/T 645-2007 talab qilgan 4 ta `FE` bayti yuboriladi
+- TE73: 12 raqamdan qisqa ID nol bilan to'ldiriladi; noto'g'ri ID/register yuborishdan oldin xato beradi
+- TE73: `D1` javobidagi xato kodi izohi bilan chiqariladi
+- TE73 README: registerlar, ID formati va port sozlamalari standartga moslandi
+
+---
+
 ## [3.1.0] - 2026-12-23
 
 ### ⚠️ Diqqat
