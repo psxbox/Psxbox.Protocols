@@ -15,4 +15,17 @@ public interface IModbusWrapper
     byte[] BuildRequest(byte slaveId, byte functionCode, ushort startAddress, ushort countOrValue, object[]? values = null);
     Task<byte[]> ReadResponse(IStream stream, byte slaveId, byte func, int responseSize, ushort transactionId, CancellationToken cancellationToken = default);
     void CheckChecksum(byte[] response);
+
+    /// <summary>
+    /// Ixtiyoriy funksiya kodi uchun so'rov kadri. <paramref name="data"/> — funksiya kodidan keyingi
+    /// baytlar; nazorat yig'indisi yoki MBAP sarlavhasi avtomatik qo'shiladi.
+    /// </summary>
+    (byte[] request, ushort transactionId) BuildCustomRequest(byte slaveId, byte functionCode, byte[] data);
+
+    /// <summary>
+    /// <see cref="BuildCustomRequest"/> javobini o'qiydi. Natija <see cref="ReadResponse"/> dagidek:
+    /// [slave][func][ma'lumot...], nazorat yig'indisisiz.
+    /// </summary>
+    Task<byte[]> ReadCustomResponse(IStream stream, byte slaveId, byte func, ModbusResponseLength responseLength,
+        ushort transactionId, CancellationToken cancellationToken = default);
 }

@@ -56,13 +56,17 @@ public class ModbusTCPWrapper : IModbusWrapper
     public (byte[] request, int responseSize, ushort transactionId) BuildWriteMultipleCoilsRequest(
         byte slaveId, ushort startAddress, ushort count, byte[] values)
     {
-        throw new NotImplementedException();
+        var request = BuildRequest(slaveId, ModbusHelpers.WriteMultipleCoilsFunc, startAddress, count,
+            values.Select(x => (object)x).ToArray());
+        return (request, 12, _transactionId);
     }
 
     public (byte[] request, int responseSize, ushort transactionId) BuildWriteMultipleRegistersRequest(
         byte slaveId, ushort startAddress, ushort count, ushort[] values)
     {
-        throw new NotImplementedException();
+        var request = BuildRequest(slaveId, ModbusHelpers.WriteMultipleRegistersFunc, startAddress, count,
+            values.Select(x => (object)x).ToArray());
+        return (request, 12, _transactionId);
     }
 
     public (byte[] request, int responseSize, ushort transactionId) BuildWriteSingleCoilRequest(byte slaveId, ushort address, bool value)
@@ -76,6 +80,19 @@ public class ModbusTCPWrapper : IModbusWrapper
         var request = BuildRequest(slaveId, ModbusHelpers.WriteSingleRegisterFunc, address, value);
         return (request, 12, _transactionId);
     }
+
+    public (byte[] request, ushort transactionId) BuildCustomRequest(byte slaveId, byte functionCode, byte[] data)
+    {
+        var request = ModbusHelpers.FillCustomRequest(slaveId, functionCode, data);
+
+        _transactionId++;
+        return ([.. BuildMBAP(_transactionId, request.Length), .. request], _transactionId);
+    }
+
+    /// <remarks>Uzunlik MBAP sarlavhasidan olinadi, <paramref name="responseLength"/> ishlatilmaydi.</remarks>
+    public Task<byte[]> ReadCustomResponse(IStream stream, byte slaveId, byte func, ModbusResponseLength responseLength,
+        ushort transactionId, CancellationToken cancellationToken = default)
+        => ReadResponse(stream, slaveId, func, 0, transactionId, cancellationToken);
 
     public void CheckChecksum(byte[] response)
     {
@@ -99,6 +116,9 @@ public class ModbusTCPWrapper : IModbusWrapper
         }
 
         ushort length = (ushort)((await stream.ReadAsync(cancellationToken).ConfigureAwait(false)) << 8 | (await stream.ReadAsync(cancellationToken).ConfigureAwait(false)));
+        if (length < 2)
+            throw new Exception($"Invalid MBAP length: {length}");
+
         var slaveIdRead = await ModbusHelpers.ReadSlaveId(stream, slaveId, cancellationToken);
         var funcRead = await ModbusHelpers.ReadFunction(stream, func, cancellationToken);
 

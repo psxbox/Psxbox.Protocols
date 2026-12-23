@@ -35,8 +35,12 @@ public class ModbusAsciiWrapper : IModbusWrapper
 
     public byte[] BuildRequest(byte slaveId, byte functionCode, ushort startAddress, ushort countOrValue, object[]? values = null)
     {
-        var request = ModbusHelpers.FillRequest(slaveId, functionCode, startAddress, countOrValue, values);
+        return Encode(CollectionsMarshal.AsSpan(
+            ModbusHelpers.FillRequest(slaveId, functionCode, startAddress, countOrValue, values)));
+    }
 
+    private static byte[] Encode(ReadOnlySpan<byte> request)
+    {
         var sb = new StringBuilder();
         sb.Append(':');
 
@@ -45,7 +49,7 @@ public class ModbusAsciiWrapper : IModbusWrapper
             sb.Append(t.ToString("X2"));
         }
 
-        var lrc = Calculators.LRC(CollectionsMarshal.AsSpan(request), 0, request.Count);
+        var lrc = Calculators.LRC(request, 0, request.Length);
         sb.Append(lrc.ToString("X2"));
         sb.Append("\r\n");
 
@@ -78,6 +82,14 @@ public class ModbusAsciiWrapper : IModbusWrapper
         return (request, 17, 0);
     }
 
+    public (byte[] request, ushort transactionId) BuildCustomRequest(byte slaveId, byte functionCode, byte[] data)
+        => (Encode(ModbusHelpers.FillCustomRequest(slaveId, functionCode, data)), 0);
+
+    /// <remarks>Kadr CR LF bilan tugaydi, <paramref name="responseLength"/> ishlatilmaydi.</remarks>
+    public Task<byte[]> ReadCustomResponse(IStream stream, byte slaveId, byte func, ModbusResponseLength responseLength,
+        ushort transactionId, CancellationToken cancellationToken = default)
+        => ReadResponse(stream, slaveId, func, 0, transactionId, cancellationToken);
+
     public void CheckChecksum(byte[] response)
     {
         var lrc = Calculators.LRC(response, 0, response.Length - 1);
@@ -90,6 +102,13 @@ public class ModbusAsciiWrapper : IModbusWrapper
         await stream.ReadUntilAsync([(byte)':'], cancellationToken).ConfigureAwait(false);
         var response = await stream.ReadUntilAsync(END, cancellationToken).ConfigureAwait(false);
         var respBytes = Converters.HexStringToByteArray(Encoding.ASCII.GetString(response[..^2]));
+
+        // Eng qisqa kadr: [slave][func][LRC]
+        if (respBytes.Length < 3)
+            throw new Exception($"Invalid response length: {respBytes.Length}");
+
+        CheckChecksum(respBytes);
+
         var actualFunc = respBytes[1];
 
         if (func != actualFunc)
@@ -101,14 +120,20 @@ public class ModbusAsciiWrapper : IModbusWrapper
                 var errCode = respBytes[2];
 
                 msg += $" - {ModbusHelpers.ParseErrorCode(errCode)}";
+                throw new ModbusException(func, errCode, msg);
             }
 
             throw new Exception(msg);
         }
 
-        CheckChecksum(respBytes);
-
-        respBytes[2] = (byte)(respBytes[2] / 2);
+        // Standart bo'yicha bayt soni ma'lumot baytlarini bildiradi, lekin ayrim qurilmalar HEX belgilar
+        // sonini (2 barobar) yozadi. Faqat o'qish javoblarida bunday maydon bor.
+        int dataLength = respBytes.Length - 4;
+        if (func is >= ModbusHelpers.ReadCoilsFunc and <= ModbusHelpers.ReadInputRegistersFunc
+            && dataLength > 0 && respBytes[2] == dataLength * 2)
+        {
+            respBytes[2] = (byte)dataLength;
+        }
 
         return respBytes[..^1];
     }

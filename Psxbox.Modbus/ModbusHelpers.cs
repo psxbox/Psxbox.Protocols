@@ -104,23 +104,26 @@ public static class ModbusHelpers
             if (values == null)
                 throw new Exception("Invalid values array");
 
-            int quantity = countOrValue * 2;
+            bool isCoils = functionCode == WriteMultipleCoilsFunc;
 
-            if (functionCode == WriteMultipleCoilsFunc)
-            {
-                quantity = countOrValue / 8 + countOrValue % 8 > 0 ? 1 : 0;
-            }
+            // Coil'lar baytlarga zichlangan holda keladi (8 ta coil = 1 bayt), registr esa 2 bayt
+            int byteCount = isCoils ? (countOrValue + 7) / 8 : countOrValue * 2;
+            int expectedLength = isCoils ? byteCount : countOrValue;
 
-            if (quantity == 0 || (values.Length * 2) != quantity)
+            if (byteCount == 0 || values.Length != expectedLength)
                 throw new Exception("Invalid values array length");
 
-            request.Add((byte)(quantity & 0xFF));
+            // Bayt soni maydoni 1 bayt: sig'masa, qurilmaga buzuq kadr ketadi
+            if (byteCount > byte.MaxValue)
+                throw new Exception($"Too many values for one request: {countOrValue}");
+
+            request.Add((byte)byteCount);
 
             for (int i = 0; i < values.Length; i++)
             {
-                if (functionCode == WriteMultipleCoilsFunc)
+                if (isCoils)
                 {
-                    request.Add((byte)(((byte)values[i] >> 8) & 0xFF));
+                    request.Add((byte)values[i]);
                 }
                 else
                 {
@@ -132,6 +135,24 @@ public static class ModbusHelpers
         }
 
         return request;
+    }
+
+    /// <summary>Bitta PDU 253 bayt, shundan 1 bayti funksiya kodi.</summary>
+    public const int MaxCustomDataLength = 252;
+
+    /// <summary>Nostandart funksiya uchun [slave][func][ma'lumot...] ni yig'adi.</summary>
+    public static byte[] FillCustomRequest(byte slaveId, byte functionCode, byte[] data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+
+        // 0x80 va undan yuqorisi — xato javoblari uchun ajratilgan
+        if (functionCode is 0 or >= 0x80)
+            throw new ArgumentOutOfRangeException(nameof(functionCode), functionCode, "Function code must be 1..127");
+
+        if (data.Length > MaxCustomDataLength)
+            throw new ArgumentException($"Data is too long: {data.Length}, max: {MaxCustomDataLength}", nameof(data));
+
+        return [slaveId, functionCode, .. data];
     }
 
     public static byte[] ParseReadCoilsResponse(byte[] response)

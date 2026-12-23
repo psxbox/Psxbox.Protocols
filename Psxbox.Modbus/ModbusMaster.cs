@@ -113,6 +113,9 @@ public class ModbusMaster(IStream stream, IModbusWrapper modbusWrapper)
 
     public async Task WriteMultipleCoils(byte slaveId, ushort startAddress, ushort count, bool[] values, CancellationToken cancellationToken = default)
     {
+        if (values.Length != count)
+            throw new ArgumentException($"Values length {values.Length} is not equal to count {count}", nameof(values));
+
         var bytes = Converters.BoolArrayToByteArray(values);
 
         (byte[] request, int responseSize, ushort transactionId) = modbusWrapper.BuildWriteMultipleCoilsRequest(slaveId, startAddress, count, bytes);
@@ -142,5 +145,31 @@ public class ModbusMaster(IStream stream, IModbusWrapper modbusWrapper)
         // Check equality values
         ModbusHelpers.ParseWriteMultipleRegistersResponse(response, startAddress, count);
     }
-}
 
+    /// <summary>
+    /// Nostandart (ishlab chiqaruvchiga xos) funksiyani bajaradi.
+    /// </summary>
+    /// <param name="slaveId">Qurilma manzili</param>
+    /// <param name="functionCode">Funksiya kodi, 1..127</param>
+    /// <param name="data">Funksiya kodidan keyingi baytlar</param>
+    /// <param name="responseLength">RTU'da javob uzunligini aniqlash qoidasi (TCP va ASCII'da ishlatilmaydi)</param>
+    /// <param name="cancellationToken">Bekor qilish tokeni</param>
+    /// <returns>Javobning funksiya kodidan keyingi baytlari, nazorat yig'indisisiz</returns>
+    /// <exception cref="ModbusException">Qurilma xato kodi qaytardi</exception>
+    public async Task<byte[]> ExecuteCustomFunction(byte slaveId, byte functionCode, byte[] data,
+        ModbusResponseLength responseLength, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(responseLength);
+
+        (byte[] request, ushort transactionId) = modbusWrapper.BuildCustomRequest(slaveId, functionCode, data);
+        cancellationToken.ThrowIfCancellationRequested();
+        stream.Flush();
+        await stream.WriteAsync(request).ConfigureAwait(false);
+
+        byte[] response = await modbusWrapper
+            .ReadCustomResponse(stream, slaveId, functionCode, responseLength, transactionId, cancellationToken)
+            .ConfigureAwait(false);
+
+        return response[2..];
+    }
+}
