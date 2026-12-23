@@ -4,6 +4,8 @@
 
 ### ✨ Qo'shildi
 
+- Yangi `Psxbox.Dlms` loyihasi: o'z DLMS/COSEM mijozimiz (`IStream` ustida, Gurux'siz) — HDLC (1/2/4 baytli manzil, segmentatsiya), AARQ/AARE (None, LLS), GET (normal, with-list, blokli), profil oralig'i (range_descriptor), ACTION. `Psxbox.GuruxDLMS` hozircha o'zgarmaydi
+- `Psxbox.Dlms.Tests` va GitHub Actions CI (barcha loyihalarni yig'ish + testlar)
 - TE73: ishorali qiymatlar (`signed`, avvalgi `ignoreLastBit` o'rniga), hex registerlar (`0001FF00`), `AA` manzil niqobi
 
 ### 🐛 Tuzatildi

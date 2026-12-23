@@ -22,6 +22,9 @@ DLMS/COSEM (IEC 62056) smart meters protokoli.
 ### 6. Psxbox.CustomTE73Protocol
 TE73 elektr hisoblagichlari protokoli (DL/T 645-2007).
 
+### 7. Psxbox.Dlms
+O'zimizning DLMS/COSEM mijozi (Gurux'siz): HDLC, LLS, GET/ACTION, profil oralig'i. Testlari `Psxbox.Dlms.Tests` da.
+
 ## O'rnatish
 
 ```bash
