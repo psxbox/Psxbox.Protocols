@@ -13,11 +13,31 @@ public sealed class DlmsClientSettings
 
     public DlmsAuthentication Authentication { get; set; } = DlmsAuthentication.None;
 
-    /// <summary>LLS paroli (baytlar).</summary>
+    /// <summary>LLS paroli yoki HLS maxfiy kaliti (baytlar).</summary>
     public byte[] Password { get; set; } = [];
 
-    /// <summary>LLS parolini ASCII matn sifatida o'rnatish.</summary>
+    /// <summary>Parol/kalitni ASCII matn sifatida o'rnatish.</summary>
     public string PasswordText { set => Password = Encoding.ASCII.GetBytes(value ?? ""); }
+
+    /// <summary>HLS: mijoz challenge'i (CtoS) uzunligi, 8..64 bayt.</summary>
+    public int HlsChallengeLength { get; set; } = 16;
+
+    /// <summary>
+    /// Mijoz system title'i (8 bayt). HighSha256 uchun majburiy; berilsa AARQ da calling-AP-title sifatida yuboriladi.
+    /// </summary>
+    public byte[]? ClientSystemTitle { get; set; }
+
+    /// <summary>Mexanizm 2 (High) funksiyasi; null — <see cref="Hls.Aes128"/>.</summary>
+    public HlsFunction? ManufacturerHlsFunction { get; set; }
+
+    /// <summary>
+    /// Hisoblagichning f(CtoS) javobini tekshirish. Ba'zi hisoblagichlar javob qaytarmaydi yoki
+    /// noto'g'ri qaytaradi — shunda o'chirib qo'yish mumkin (xavfsizlik pasayadi).
+    /// </summary>
+    public bool VerifyServerHlsResponse { get; set; } = true;
+
+    /// <summary>Testlar uchun: challenge generatori (standart: kriptografik tasodifiy).</summary>
+    internal Func<int, byte[]>? ChallengeFactory { get; set; }
 
     /// <summary>AARQ da taklif qilinadigan conformance.</summary>
     public Conformance ProposedConformance { get; set; } = Conformance.DefaultLn;

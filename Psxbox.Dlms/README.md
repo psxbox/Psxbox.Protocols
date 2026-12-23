@@ -3,12 +3,12 @@
 DLMS/COSEM (IEC 62056) mijoz kutubxonasi. `Psxbox.Streams` dagi `IStream` ustida ishlaydi,
 Gurux'ga bog'liq emas. Kod IEC 62056-46/-5-3/-6-2 va DLMS UA Green/Blue Book asosida yozilgan.
 
-## Imkoniyatlar (0.1.0)
+## Imkoniyatlar (0.2.0)
 
 | Qatlam | Bor | Hozircha yo'q |
 |---|---|---|
 | Kanal | HDLC (SNRM/UA, DISC, I/RR, ikki tomonlama segmentatsiya, 1/2/4 baytli server manzili, qayta yuborish) | Wrapper (TCP 4059), Mode E (IEC 62056-21) |
-| Assotsiatsiya | AARQ/AARE, LN, shifrlashsiz, `None` va `Low` (LLS) | HLS, shifrlash, SN |
+| Assotsiatsiya | AARQ/AARE, LN, shifrlashsiz: `None`, `Low` (LLS), HLS `High` (2), `HighMd5` (3), `HighSha1` (4), `HighSha256` (6) | Shifrlash, HLS-GMAC (5), ECDSA (7), SN |
 | Xizmatlar | GET normal, GET-with-list, blokli GET, selective access, ACTION normal, RLRQ (ixtiyoriy) | SET, blokli ACTION |
 | Ma'lumot | A-XDR: barcha COSEM turlari, compact-array, date-time | |
 
@@ -44,6 +44,26 @@ await client.DisconnectAsync(ct);
 Past darajadagi chaqiruvlar: `GetAsync(CosemAttribute)`, `GetResultAsync` (xato kodini exception'siz
 qaytaradi), `GetListAsync`, `ActionAsync(CosemMethod, DlmsData?)`.
 
+## HLS
+
+```csharp
+var settings = DlmsClientSettings.ForHdlc(48, 1, 12345, DlmsAuthentication.High);
+settings.Password = hlsSecret;                // HLS maxfiy kaliti (16 bayt), konfiguratsiyadan
+// settings.ClientSystemTitle = ...;              // HighSha256 uchun majburiy (8 bayt)
+// settings.ManufacturerHlsFunction = MyFunc;     // mexanizm 2 boshqa algoritm bilan bo'lsa
+await client.ConnectAsync(ct);
+```
+
+Ketma-ketlik (Green Book, 4 qadam): AARQ mijoz challenge'i (CtoS) bilan → AARE hisoblagich
+challenge'i (StoC) bilan → Association LN (0.0.40.0.0.255) `reply_to_HLS_authentication` (metod 1)
+ga f(StoC) → hisoblagich f(CtoS) qaytaradi va mijoz uni tekshiradi (`VerifyServerHlsResponse`).
+
+- **Mexanizm 2** standartda ishlab chiqaruvchiga xos. Standart funksiya — `Hls.Aes128`
+  (challenge nol bilan 16 baytga to'ldirilib, AES-128 ECB). Hisoblagichda tekshirilmagan.
+- **3/4:** MD5/SHA-1(challenge ‖ kalit). **6:** SHA-256(kalit ‖ o'z ST ‖ boshqa ST ‖ boshqa challenge ‖ o'z challenge).
+- Hisoblagich AARE da boshqa mexanizm qaytarsa, ogohlantirish logga yoziladi va xato xabarida ko'rsatiladi.
+- СПОДЭС Konfigurator (client 48) odatda shifrlashni ham talab qiladi — u keyingi versiyada.
+
 ## Manzillar
 
 `HdlcServerAddress.FromLogicalPhysical(logical, physical)`:
@@ -65,6 +85,7 @@ deviation yozmaslik uchun `RangeIncludesDeviation = false`.
 - `DlmsAccessException` — atribut berilmadi (`Result`: Data-Access-Result)
 - `DlmsActionException` — metod bajarilmadi
 - `DlmsAssociationException` — AARQ rad etildi (masalan, noto'g'ri parol: `AuthenticationFailure`)
+- `DlmsAuthenticationException` — HLS javobi rad etildi yoki hisoblagich javobi mos kelmadi
 - `DlmsServiceException` — exception-response / confirmed-service-error
 - `HdlcException` — FRMR/DM, ketma-ketlik buzilishi
 - `TimeoutException` — qayta yuborishlardan keyin ham javob yo'q

@@ -4,6 +4,7 @@
 
 ### ✨ Qo'shildi
 
+- `Psxbox.Dlms` 0.2.0: HLS autentifikatsiya (shifrlashsiz) — `High` (mexanizm 2, standart AES-128, o'z funksiyani ulash mumkin), `HighMd5`, `HighSha1`, `HighSha256`; hisoblagich javobi tekshiriladi, AARE dagi mexanizm logga yoziladi
 - Yangi `Psxbox.Dlms` loyihasi: o'z DLMS/COSEM mijozimiz (`IStream` ustida, Gurux'siz) — HDLC (1/2/4 baytli manzil, segmentatsiya), AARQ/AARE (None, LLS), GET (normal, with-list, blokli), profil oralig'i (range_descriptor), ACTION. `Psxbox.GuruxDLMS` hozircha o'zgarmaydi
 - `Psxbox.Dlms.Tests` va GitHub Actions CI (barcha loyihalarni yig'ish + testlar)
 - TE73: ishorali qiymatlar (`signed`, avvalgi `ignoreLastBit` o'rniga), hex registerlar (`0001FF00`), `AA` manzil niqobi

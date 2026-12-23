@@ -37,13 +37,28 @@ public enum Conformance : uint
         | Get | Set | SelectiveAccess | EventNotification | Action,
 }
 
-/// <summary>Autentifikatsiya mexanizmi (hozircha None va LLS).</summary>
+/// <summary>
+/// Autentifikatsiya mexanizmi (mechanism_id, Green Book). Qiymatlar MyGateway'dagi DLMSAuthentication
+/// bilan bir xil. HighGmac (5) va HighEcdsa (7) shifrlashni talab qiladi va hozircha qo'llanmaydi.
+/// </summary>
 public enum DlmsAuthentication
 {
     /// <summary>Parolsiz (odatda public client 16).</summary>
     None = 0,
     /// <summary>Low Level Security — parol AARQ ichida ochiq yuboriladi.</summary>
     Low = 1,
+    /// <summary>HLS, ishlab chiqaruvchiga xos (mexanizm 2). Standart: AES-128, <see cref="Hls"/>.</summary>
+    High = 2,
+    /// <summary>HLS MD5 (mexanizm 3).</summary>
+    HighMd5 = 3,
+    /// <summary>HLS SHA-1 (mexanizm 4).</summary>
+    HighSha1 = 4,
+    /// <summary>HLS GMAC (mexanizm 5) — qo'llanmaydi.</summary>
+    HighGmac = 5,
+    /// <summary>HLS SHA-256 (mexanizm 6) — ikkala tomon system title'i kerak.</summary>
+    HighSha256 = 6,
+    /// <summary>HLS ECDSA (mexanizm 7) — qo'llanmaydi.</summary>
+    HighEcdsa = 7,
 }
 
 /// <summary>Data-Access-Result (GET/SET javobi).</summary>

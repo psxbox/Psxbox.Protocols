@@ -4,11 +4,12 @@ using Psxbox.Dlms.Apdu;
 using Psxbox.Dlms.Data;
 using Psxbox.Dlms.Hdlc;
 using Psxbox.Streams;
+using System.Security.Cryptography;
 
 namespace Psxbox.Dlms;
 
 /// <summary>
-/// DLMS/COSEM mijozi (LN referencing, shifrlashsiz): assotsiatsiya (AARQ/AARE, None/LLS), GET
+/// DLMS/COSEM mijozi (LN referencing, shifrlashsiz): assotsiatsiya (AARQ/AARE, None/LLS/HLS), GET
 /// (normal, with-list, blokli uzatish), ACTION. Faqat asinxron; bir vaqtda bitta so'rov.
 /// </summary>
 /// <example>
@@ -55,18 +56,80 @@ public sealed class DlmsClient : IAsyncDisposable
         try
         {
             Association = null;
+            var authentication = Settings.Authentication;
+            Hls.EnsureSupported(authentication);
+            bool hls = Hls.IsHls(authentication);
+            byte[]? clientChallenge = null;
+            if (hls)
+            {
+                if (Settings.HlsChallengeLength is < 8 or > 64)
+                    throw new ArgumentOutOfRangeException(nameof(Settings.HlsChallengeLength), "HLS challenge 8..64 bayt bo'lishi kerak.");
+                if (authentication == DlmsAuthentication.HighSha256 && Settings.ClientSystemTitle is not { Length: 8 })
+                    throw new ArgumentException("HighSha256 uchun 8 baytli ClientSystemTitle kerak.");
+                clientChallenge = Settings.ChallengeFactory?.Invoke(Settings.HlsChallengeLength)
+                    ?? RandomNumberGenerator.GetBytes(Settings.HlsChallengeLength);
+            }
+
             await _transport.OpenAsync(cancellationToken).ConfigureAwait(false);
-            var aarq = Acse.BuildAarq(Settings.Authentication, Settings.Password,
-                Settings.ProposedConformance, Settings.MaxReceivePduSize);
+            var aarq = Acse.BuildAarq(authentication, hls ? clientChallenge : Settings.Password,
+                Settings.ProposedConformance, Settings.MaxReceivePduSize, Settings.ClientSystemTitle);
             var aare = await _transport.SendReceiveAsync(aarq, cancellationToken).ConfigureAwait(false);
-            Association = Acse.ParseAare(aare);
-            _logger.LogDebug("DLMS assotsiatsiya o'rnatildi: conformance 0x{Conformance:X6}, server max PDU {MaxPdu}",
-                (uint)Association.NegotiatedConformance, Association.ServerMaxReceivePduSize);
+            var association = Acse.ParseAare(aare);
+            if (association.ServerMechanism is { } m && m != authentication)
+                _logger.LogWarning("Hisoblagich boshqa autentifikatsiya mexanizmini qaytardi: {Server} (so'ralgan {Requested})", m, authentication);
+            else if (hls)
+                _logger.LogDebug("HLS mexanizmi: {Mechanism}", association.ServerMechanism ?? authentication);
+
+            if (hls)
+                await CompleteHlsAsync(association, clientChallenge!, cancellationToken).ConfigureAwait(false);
+
+            Association = association;
+            _logger.LogDebug("DLMS assotsiatsiya o'rnatildi ({Authentication}): conformance 0x{Conformance:X6}, server max PDU {MaxPdu}",
+                authentication, (uint)association.NegotiatedConformance, association.ServerMaxReceivePduSize);
         }
         finally
         {
             _lock.Release();
         }
+    }
+
+    /// <summary>Association LN reply_to_HLS_authentication metodi (sinf 15, 0.0.40.0.0.255, metod 1).</summary>
+    public static readonly CosemMethod ReplyToHlsAuthentication = new(CosemClass.AssociationLN, new ObisCode(0, 0, 40, 0, 0, 255), 1);
+
+    /// <summary>
+    /// HLS 3- va 4-qadam: f(StoC) ni hisoblagichga yuboradi va qaytgan f(CtoS) ni tekshiradi.
+    /// </summary>
+    private async Task CompleteHlsAsync(AssociationInfo association, byte[] clientChallenge, CancellationToken ct)
+    {
+        var mechanism = Settings.Authentication;
+        var serverChallenge = association.ServerChallenge
+            ?? throw new DlmsAuthenticationException("AARE da hisoblagich challenge'i (StoC) yo'q.");
+        var serverTitle = association.ServerSystemTitle ?? [];
+        if (mechanism == DlmsAuthentication.HighSha256 && serverTitle.Length == 0)
+            throw new DlmsAuthenticationException("HighSha256: AARE da hisoblagich system title'i yo'q.");
+        var clientTitle = Settings.ClientSystemTitle ?? [];
+
+        var reply = Hls.ClientResponse(mechanism, Settings.Password, serverChallenge, clientChallenge,
+            clientTitle, serverTitle, Settings.ManufacturerHlsFunction);
+
+        DlmsData? result;
+        try
+        {
+            result = await ActionCoreAsync(ReplyToHlsAuthentication, DlmsData.OctetString(reply), ct).ConfigureAwait(false);
+        }
+        catch (DlmsActionException ex)
+        {
+            string hint = association.ServerMechanism is { } m && m != mechanism
+                ? $" Hisoblagich AARE da {m} mexanizmini ko'rsatdi."
+                : "";
+            throw new DlmsAuthenticationException($"Hisoblagich HLS javobini rad etdi ({ex.Result}): kalit yoki algoritm noto'g'ri.{hint}");
+        }
+
+        if (!Settings.VerifyServerHlsResponse) return;
+        var expected = Hls.ExpectedServerResponse(mechanism, Settings.Password, serverChallenge, clientChallenge,
+            clientTitle, serverTitle, Settings.ManufacturerHlsFunction);
+        if (result is null || result.Type != DlmsDataType.OctetString || !result.ToBytes().AsSpan().SequenceEqual(expected))
+            throw new DlmsAuthenticationException("Hisoblagichning HLS javobi (f(CtoS)) mos kelmadi: hisoblagich haqiqiyligi tasdiqlanmadi.");
     }
 
     /// <summary>Assotsiatsiyani tugatadi (ixtiyoriy RLRQ) va kanalni yopadi (DISC).</summary>
@@ -251,20 +314,26 @@ public sealed class DlmsClient : IAsyncDisposable
         try
         {
             EnsureConnected();
-            byte iid = NextInvokeId();
-            var apdu = await _transport.SendReceiveAsync(Xdlms.ActionNormal(iid, method, parameters), cancellationToken).ConfigureAwait(false);
-            var (responseIid, result, ret) = Xdlms.ParseActionResponse(apdu);
-            CheckInvokeId(responseIid, iid);
-            if (result != ActionResult.Success)
-                throw new DlmsActionException(result, $"Hisoblagich {method} metodini bajarmadi: {result}.");
-            if (ret is { } r && !r.IsSuccess)
-                throw new DlmsAccessException(r.Result, $"{method} natijasi olinmadi: {r.Result}.");
-            return ret?.Value;
+            return await ActionCoreAsync(method, parameters, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             _lock.Release();
         }
+    }
+
+    /// <summary>ACTION qulfsiz (chaqiruvchi qulfni ushlab turadi).</summary>
+    private async Task<DlmsData?> ActionCoreAsync(CosemMethod method, DlmsData? parameters, CancellationToken cancellationToken)
+    {
+        byte iid = NextInvokeId();
+        var apdu = await _transport.SendReceiveAsync(Xdlms.ActionNormal(iid, method, parameters), cancellationToken).ConfigureAwait(false);
+        var (responseIid, result, ret) = Xdlms.ParseActionResponse(apdu);
+        CheckInvokeId(responseIid, iid);
+        if (result != ActionResult.Success)
+            throw new DlmsActionException(result, $"Hisoblagich {method} metodini bajarmadi: {result}.");
+        if (ret is { } r && !r.IsSuccess)
+            throw new DlmsAccessException(r.Result, $"{method} natijasi olinmadi: {r.Result}.");
+        return ret?.Value;
     }
 
     public Task<DlmsData?> ActionAsync(CosemMethod method, CancellationToken cancellationToken)

@@ -22,3 +22,6 @@ public class DlmsAssociationException(AssociationResult result, byte diagnostic,
 
 /// <summary>Hisoblagich exception-response yoki confirmed-service-error qaytardi.</summary>
 public class DlmsServiceException(string message) : DlmsException(message);
+
+/// <summary>HLS: hisoblagich javobi tekshiruvdan o'tmadi yoki reply_to_HLS_authentication rad etildi.</summary>
+public class DlmsAuthenticationException(string message) : DlmsException(message);

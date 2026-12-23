@@ -1,7 +1,17 @@
 namespace Psxbox.Dlms.Apdu;
 
 /// <summary>AARE dan olingan kelishilgan parametrlar.</summary>
-public sealed record AssociationInfo(Conformance NegotiatedConformance, ushort ServerMaxReceivePduSize, byte DlmsVersion);
+public sealed record AssociationInfo(Conformance NegotiatedConformance, ushort ServerMaxReceivePduSize, byte DlmsVersion)
+{
+    /// <summary>HLS: hisoblagich challenge'i (StoC, responding-authentication-value).</summary>
+    public byte[]? ServerChallenge { get; init; }
+
+    /// <summary>responding-AP-title (hisoblagich system title), bo'lsa.</summary>
+    public byte[]? ServerSystemTitle { get; init; }
+
+    /// <summary>Hisoblagich AARE da qaytargan mechanism-name (mechanism_id), bo'lsa.</summary>
+    public DlmsAuthentication? ServerMechanism { get; init; }
+}
 
 /// <summary>ACSE APDU'lari (AARQ/AARE, RLRQ) — LN referencing, shifrlashsiz.</summary>
 internal static class Acse
@@ -14,40 +24,57 @@ internal static class Acse
     // joint-iso-ctt(2) country(16) country-name(756) identified-organization(5) DLMS-UA(8)
     private static readonly byte[] DlmsUaPrefix = [0x60, 0x85, 0x74, 0x05, 0x08];
     private const byte ContextLogicalNameNoCiphering = 1;
-    private const byte MechanismLowLevelSecurity = 1;
 
     private const byte InitiateRequestTag = 0x01;
     private const byte InitiateResponseTag = 0x08;
     private const byte ConfirmedServiceErrorTag = 0x0E;
     private const byte DlmsVersion = 6;
 
-    public static byte[] BuildAarq(DlmsAuthentication authentication, ReadOnlySpan<byte> password,
-        Conformance conformance, ushort maxReceivePduSize)
+    /// <summary>
+    /// AARQ. <paramref name="authenticationValue"/>: LLS uchun parol, HLS uchun mijoz challenge'i (CtoS).
+    /// <paramref name="callingApTitle"/> — mijoz system title'i (HLS SHA-256 uchun kerak), bo'sh bo'lsa yuborilmaydi.
+    /// </summary>
+    public static byte[] BuildAarq(DlmsAuthentication authentication, ReadOnlySpan<byte> authenticationValue,
+        Conformance conformance, ushort maxReceivePduSize, ReadOnlySpan<byte> callingApTitle = default)
     {
         var body = new List<byte>();
 
         // application-context-name [1]: OBJECT IDENTIFIER
         body.AddRange([0xA1, 0x09, 0x06, 0x07, .. DlmsUaPrefix, 0x01, ContextLogicalNameNoCiphering]);
 
-        if (authentication == DlmsAuthentication.Low)
+        // calling-AP-title [6] EXPLICIT OCTET STRING
+        if (!callingApTitle.IsEmpty)
+        {
+            AddTlv(body, 0xA6, [0x04, (byte)callingApTitle.Length, .. callingApTitle]);
+        }
+
+        if (authentication != DlmsAuthentication.None)
         {
             // sender-acse-requirements [10] IMPLICIT BIT STRING { authentication(0) }
             body.AddRange([0x8A, 0x02, 0x07, 0x80]);
-            // mechanism-name [11] IMPLICIT OBJECT IDENTIFIER
-            body.AddRange([0x8B, 0x07, .. DlmsUaPrefix, 0x02, MechanismLowLevelSecurity]);
+            // mechanism-name [11] IMPLICIT OBJECT IDENTIFIER: ... 2 (mechanism-name) N
+            body.AddRange([0x8B, 0x07, .. DlmsUaPrefix, 0x02, (byte)authentication]);
             // calling-authentication-value [12] EXPLICIT CHOICE { charstring [0] }
-            if (password.Length > 0x7D) throw new ArgumentException("Parol juda uzun.", nameof(password));
-            body.AddRange([0xAC, (byte)(password.Length + 2), 0x80, (byte)password.Length]);
-            body.AddRange(password);
+            if (authenticationValue.Length > 0x7D) throw new ArgumentException("Autentifikatsiya qiymati juda uzun.", nameof(authenticationValue));
+            AddTlv(body, 0xAC, [0x80, (byte)authenticationValue.Length, .. authenticationValue]);
         }
 
         // user-information [30] EXPLICIT OCTET STRING (xDLMS InitiateRequest)
         var initiate = BuildInitiateRequest(conformance, maxReceivePduSize);
-        body.AddRange([0xBE, (byte)(initiate.Length + 2), 0x04, (byte)initiate.Length]);
-        body.AddRange(initiate);
+        AddTlv(body, 0xBE, [0x04, (byte)initiate.Length, .. initiate]);
 
-        if (body.Count > 0x7F) throw new InvalidOperationException("AARQ juda uzun.");
-        return [TagAarq, (byte)body.Count, .. body];
+        var result = new List<byte>(body.Count + 3);
+        AddTlv(result, TagAarq, body.ToArray());
+        return result.ToArray();
+    }
+
+    private static void AddTlv(List<byte> destination, byte tag, ReadOnlySpan<byte> value)
+    {
+        destination.Add(tag);
+        if (value.Length < 0x80) destination.Add((byte)value.Length);
+        else if (value.Length <= 0xFF) destination.AddRange([0x81, (byte)value.Length]);
+        else destination.AddRange([0x82, (byte)(value.Length >> 8), (byte)value.Length]);
+        destination.AddRange(value);
     }
 
     private static byte[] BuildInitiateRequest(Conformance conformance, ushort maxReceivePduSize)
@@ -82,6 +109,9 @@ internal static class Acse
         byte diagnostic = 0;
         bool diagnosticFromProvider = false;
         ReadOnlySpan<byte> userInfo = default;
+        byte[]? serverChallenge = null;
+        byte[]? serverSystemTitle = null;
+        DlmsAuthentication? serverMechanism = null;
 
         while (!inner.End)
         {
@@ -96,6 +126,18 @@ internal static class Acse
                     var choice = diag.ReadTlv(out byte choiceTag);
                     diagnosticFromProvider = choiceTag == 0xA2;
                     diagnostic = LastByte(choice);
+                    break;
+                case 0xA4: // responding-AP-title [4] EXPLICIT OCTET STRING
+                    var title = new BerReader(value);
+                    serverSystemTitle = title.ReadTlv(out _).ToArray();
+                    break;
+                case 0x89: // mechanism-name [9] IMPLICIT OBJECT IDENTIFIER: 60 85 74 05 08 02 N
+                    if (value.Length == 7 && value[..5].SequenceEqual(DlmsUaPrefix) && value[5] == 0x02)
+                        serverMechanism = (DlmsAuthentication)value[6];
+                    break;
+                case 0xAA: // responding-authentication-value [10] EXPLICIT CHOICE { charstring [0] }
+                    var auth = new BerReader(value);
+                    serverChallenge = auth.ReadTlv(out _).ToArray();
                     break;
                 case 0xBE: // user-information [30] EXPLICIT OCTET STRING
                     var ui = new BerReader(value);
@@ -123,7 +165,12 @@ internal static class Acse
 
         if (userInfo.IsEmpty || userInfo[0] != InitiateResponseTag)
             throw new DlmsFormatException("AARE da InitiateResponse yo'q.");
-        return ParseInitiateResponse(userInfo);
+        return ParseInitiateResponse(userInfo) with
+        {
+            ServerChallenge = serverChallenge,
+            ServerSystemTitle = serverSystemTitle,
+            ServerMechanism = serverMechanism,
+        };
     }
 
     private static AssociationInfo ParseInitiateResponse(ReadOnlySpan<byte> data)
