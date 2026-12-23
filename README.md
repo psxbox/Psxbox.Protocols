@@ -20,7 +20,7 @@ Energomera CE30X seriyali hisoblagichlari (IEC 61107) protokoli.
 DLMS/COSEM (IEC 62056) smart meters protokoli.
 
 ### 6. Psxbox.CustomTE73Protocol
-TE73 elektr hisoblagichlari maxsus protokoli.
+TE73 elektr hisoblagichlari protokoli (DL/T 645-2007).
 
 ## O'rnatish
 
