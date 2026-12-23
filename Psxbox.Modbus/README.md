@@ -122,17 +122,34 @@ using Psxbox.Modbus;
 var master = new ModbusMaster(stream, modbus);
 
 // O'qish operatsiyalari
-ushort[] holdingRegs = await master.ReadHoldingRegistersAsync(1, 0, 10);
-ushort[] inputRegs = await master.ReadInputRegistersAsync(1, 100, 5);
-bool[] coils = await master.ReadCoilsAsync(1, 0, 16);
-bool[] inputs = await master.ReadDiscreteInputsAsync(1, 0, 8);
+ushort[] holdingRegs = await master.ReadHoldingRegistersAsUshorts(1, 0, 10);
+ushort[] inputRegs = await master.ReadInputRegistersAsUshorts(1, 100, 5);
+bool[] coils = await master.ReadCoils(1, 0, 16);
+bool[] inputs = await master.ReadDiscreteInputs(1, 0, 8);
 
 // Yozish operatsiyalari
-await master.WriteSingleRegisterAsync(1, 40, 1234);
-await master.WriteSingleCoilAsync(1, 50, true);
-await master.WriteMultipleRegistersAsync(1, 0, new ushort[] { 100, 200, 300 });
-await master.WriteMultipleCoilsAsync(1, 0, new bool[] { true, false, true, true });
+await master.WriteSingleRegister(1, 40, 1234);
+await master.WriteSingleCoil(1, 50, true);
+await master.WriteMultipleRegisters(1, 0, 3, [100, 200, 300]);
+await master.WriteMultipleCoils(1, 0, 4, [true, false, true, true]);
 ```
+
+## Nostandart Funksiyalar
+
+RTU kadrida uzunlik maydoni yo'q, shuning uchun javob qayerda tugashi ko'rsatiladi (TCP va ASCII'da bu qoida ishlatilmaydi):
+
+```csharp
+// Javob uzunligi ma'lum: 8 bayt
+byte[] a = await master.ExecuteCustomFunction(1, 0x41, [0x01, 0x02], ModbusResponseLength.Fixed(8));
+
+// Uzunlik javobning birinchi baytida
+byte[] b = await master.ExecuteCustomFunction(1, 0x42, [], ModbusResponseLength.Prefixed());
+
+// Uzunlik noma'lum: 100 ms jimlikdan keyin javob tugagan hisoblanadi
+byte[] c = await master.ExecuteCustomFunction(1, 0x43, [], ModbusResponseLength.UntilSilence(TimeSpan.FromMilliseconds(100)));
+```
+
+Qaytgan massivda funksiya kodidan keyingi baytlar bo'ladi, CRC/LRC tekshirilgan va olib tashlangan.
 
 ## Ma'lumotlarni Konvertatsiya Qilish
 

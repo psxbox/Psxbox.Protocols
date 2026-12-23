@@ -1,5 +1,24 @@
 # O'zgarishlar Tarixi
 
+## [3.1.0] - 2026-12-23
+
+### ⚠️ Diqqat
+
+- Avval doim xato bergan FC15 (barcha transport) va TCP'dagi FC16 endi qurilmaga **haqiqatan yozadi**. Yangilashdan oldin sozlamalardagi `fc=15` va `fc=16` so'rovlarini tekshiring
+
+### ✨ Qo'shildi
+
+- Modbus: nostandart funksiyalar — `ModbusMaster.ExecuteCustomFunction` va RTU javob uzunligi qoidasi `ModbusResponseLength` (`Fixed`, `Prefixed`, `UntilSilence`)
+- Modbus TCP: FC15 va FC16 (avval `NotImplementedException`)
+
+### 🐛 Tuzatildi
+
+- Modbus FC15: bayt soni noto'g'ri hisoblanib, har doim "Invalid values array length" chiqardi; coil qiymatlari nolga aylanardi
+- Modbus FC16: 127 dan ko'p registrda bayt soni toshib, buzuq kadr ketardi — endi yuborishdan oldin xato beradi
+- Modbus ASCII: standart bayt sonini yozadigan qurilmalardan o'qish; 0x00FF dan katta manzilga yozish tasdig'i; xato javobida `ModbusException`
+
+---
+
 ## [3.0.0] - 2026-12-16
 
 ### 💥 BREAKING

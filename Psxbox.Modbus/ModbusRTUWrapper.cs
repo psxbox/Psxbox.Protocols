@@ -71,6 +71,91 @@ public class ModbusRTUWrapper : IModbusWrapper
         return response[..^2];
     }
 
+    public (byte[] request, ushort transactionId) BuildCustomRequest(byte slaveId, byte functionCode, byte[] data)
+    {
+        var request = ModbusHelpers.FillCustomRequest(slaveId, functionCode, data);
+        ushort crc = Calculators.CalcModbusCRC(request);
+
+        return ([.. request, (byte)(crc >> 8), (byte)(crc & 0xFF)], 0);
+    }
+
+    public async Task<byte[]> ReadCustomResponse(IStream stream, byte slaveId, byte requestFunc,
+        ModbusResponseLength responseLength, ushort transactionId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(responseLength);
+
+        byte slave = await ModbusHelpers.ReadSlaveId(stream, slaveId, cancellationToken).ConfigureAwait(false);
+        byte func = await ModbusHelpers.ReadFunction(stream, requestFunc, cancellationToken).ConfigureAwait(false);
+
+        // Ma'lumot + CRC
+        byte[] rest = responseLength switch
+        {
+            ModbusResponseLength.FixedLength f =>
+                await ReadExact(stream, f.DataLength + CrcLength, cancellationToken).ConfigureAwait(false),
+            ModbusResponseLength.PrefixedLength p =>
+                await ReadPrefixed(stream, p, cancellationToken).ConfigureAwait(false),
+            ModbusResponseLength.SilenceLength s =>
+                await ReadUntilSilence(stream, s.Silence, cancellationToken).ConfigureAwait(false),
+            _ => throw new ArgumentException("Unknown response length rule", nameof(responseLength))
+        };
+
+        if (rest.Length < CrcLength)
+            throw new Exception($"Invalid response length: {rest.Length + 2}");
+
+        byte[] response = [slave, func, .. rest];
+        CheckChecksum(response);
+
+        return response[..^CrcLength];
+    }
+
+    private const int CrcLength = 2;
+
+    private static async Task<byte[]> ReadExact(IStream stream, int count, CancellationToken cancellationToken)
+    {
+        var buffer = new byte[count];
+        int read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+        if (read != count)
+            throw new Exception($"Invalid response length, expected: {count}, actual: {read}");
+        return buffer;
+    }
+
+    private static async Task<byte[]> ReadPrefixed(IStream stream, ModbusResponseLength.PrefixedLength rule,
+        CancellationToken cancellationToken)
+    {
+        byte[] head = await ReadExact(stream, rule.Offset + rule.Size, cancellationToken).ConfigureAwait(false);
+        int length = rule.Size == 1 ? head[^1] : head[^2] << 8 | head[^1];
+
+        int remaining = length + rule.Extra;
+        if (remaining < 0)
+            throw new Exception($"Invalid response length field: {length}");
+
+        byte[] tail = await ReadExact(stream, remaining + CrcLength, cancellationToken).ConfigureAwait(false);
+        return [.. head, .. tail];
+    }
+
+    private static async Task<byte[]> ReadUntilSilence(IStream stream, TimeSpan silence, CancellationToken cancellationToken)
+    {
+        var received = new List<byte>();
+        while (true)
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(silence);
+            try
+            {
+                received.Add(await stream.ReadAsync(cts.Token).ConfigureAwait(false));
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return [.. received];
+            }
+            catch (TimeoutException)
+            {
+                // Stream'ning o'z timeout'i jimlik oralig'idan qisqa bo'lsa
+                return [.. received];
+            }
+        }
+    }
+
     public (byte[] request, int responseSize, ushort transactionId) BuildReadDiscreteInputsRequest(byte slaveId, ushort startAddress, ushort count)
     {
         var request = BuildRequest(slaveId, ModbusHelpers.ReadDiscreteInputsFunc, startAddress, count);
