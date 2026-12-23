@@ -13,7 +13,7 @@ public sealed record AssociationInfo(Conformance NegotiatedConformance, ushort S
     public DlmsAuthentication? ServerMechanism { get; init; }
 }
 
-/// <summary>ACSE APDU'lari (AARQ/AARE, RLRQ) — LN referencing, shifrlashsiz.</summary>
+/// <summary>ACSE APDU'lari (AARQ/AARE, RLRQ) — LN referencing, ixtiyoriy glo-ciphering.</summary>
 internal static class Acse
 {
     private const byte TagAarq = 0x60;
@@ -24,6 +24,7 @@ internal static class Acse
     // joint-iso-ctt(2) country(16) country-name(756) identified-organization(5) DLMS-UA(8)
     private static readonly byte[] DlmsUaPrefix = [0x60, 0x85, 0x74, 0x05, 0x08];
     private const byte ContextLogicalNameNoCiphering = 1;
+    private const byte ContextLogicalNameWithCiphering = 3;
 
     private const byte InitiateRequestTag = 0x01;
     private const byte InitiateResponseTag = 0x08;
@@ -35,12 +36,14 @@ internal static class Acse
     /// <paramref name="callingApTitle"/> — mijoz system title'i (HLS SHA-256 uchun kerak), bo'sh bo'lsa yuborilmaydi.
     /// </summary>
     public static byte[] BuildAarq(DlmsAuthentication authentication, ReadOnlySpan<byte> authenticationValue,
-        Conformance conformance, ushort maxReceivePduSize, ReadOnlySpan<byte> callingApTitle = default)
+        Conformance conformance, ushort maxReceivePduSize, ReadOnlySpan<byte> callingApTitle = default,
+        Func<byte[], byte[]>? protectInitiate = null)
     {
         var body = new List<byte>();
 
-        // application-context-name [1]: OBJECT IDENTIFIER
-        body.AddRange([0xA1, 0x09, 0x06, 0x07, .. DlmsUaPrefix, 0x01, ContextLogicalNameNoCiphering]);
+        // application-context-name [1]: OBJECT IDENTIFIER (LN, shifrlash bilan yoki shifrlashsiz)
+        byte context = protectInitiate is null ? ContextLogicalNameNoCiphering : ContextLogicalNameWithCiphering;
+        body.AddRange([0xA1, 0x09, 0x06, 0x07, .. DlmsUaPrefix, 0x01, context]);
 
         // calling-AP-title [6] EXPLICIT OCTET STRING
         if (!callingApTitle.IsEmpty)
@@ -59,8 +62,10 @@ internal static class Acse
             AddTlv(body, 0xAC, [0x80, (byte)authenticationValue.Length, .. authenticationValue]);
         }
 
-        // user-information [30] EXPLICIT OCTET STRING (xDLMS InitiateRequest)
+        // user-information [30] EXPLICIT OCTET STRING (xDLMS InitiateRequest yoki glo-initiateRequest)
         var initiate = BuildInitiateRequest(conformance, maxReceivePduSize);
+        if (protectInitiate is not null) initiate = protectInitiate(initiate);
+        if (initiate.Length > 0x7F) throw new InvalidOperationException("user-information juda uzun.");
         AddTlv(body, 0xBE, [0x04, (byte)initiate.Length, .. initiate]);
 
         var result = new List<byte>(body.Count + 3);
@@ -93,7 +98,11 @@ internal static class Acse
     }
 
     /// <summary>AARE ni tahlil qiladi. Rad etilsa <see cref="DlmsAssociationException"/>.</summary>
-    public static AssociationInfo ParseAare(ReadOnlySpan<byte> apdu)
+    /// <summary>
+    /// AARE ni tahlil qiladi. <paramref name="unprotectInitiate"/> — glo-initiateResponse ni ochish
+    /// (argumentlar: glo-APDU, hisoblagich system title'i). Rad etilsa <see cref="DlmsAssociationException"/>.
+    /// </summary>
+    public static AssociationInfo ParseAare(ReadOnlySpan<byte> apdu, Func<byte[], byte[]?, byte[]>? unprotectInitiate = null)
     {
         if (apdu.Length < 2 || apdu[0] != TagAare)
         {
@@ -147,6 +156,13 @@ internal static class Acse
         }
 
         if (result is null) throw new DlmsFormatException("AARE da result maydoni yo'q.");
+
+        if (!userInfo.IsEmpty && GloCipher.IsGloTag(userInfo[0]))
+        {
+            if (unprotectInitiate is null)
+                throw new DlmsFormatException("AARE shifrlangan, lekin shifrlash sozlanmagan.");
+            userInfo = unprotectInitiate(userInfo.ToArray(), serverSystemTitle);
+        }
 
         bool serviceError = !userInfo.IsEmpty && userInfo[0] == ConfirmedServiceErrorTag;
         if (result != AssociationResult.Accepted)

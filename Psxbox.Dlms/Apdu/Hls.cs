@@ -49,10 +49,12 @@ public static class Hls
 
     internal static bool IsHls(DlmsAuthentication a) => a >= DlmsAuthentication.High;
 
-    internal static void EnsureSupported(DlmsAuthentication a)
+    internal static void EnsureSupported(DlmsAuthentication a, bool ciphering = false)
     {
-        if (a is DlmsAuthentication.HighGmac or DlmsAuthentication.HighEcdsa || a > DlmsAuthentication.HighEcdsa)
-            throw new NotSupportedException($"{a} autentifikatsiyasi hozircha qo'llanmaydi (shifrlash kerak).");
+        if (a == DlmsAuthentication.HighGmac && !ciphering)
+            throw new NotSupportedException("HighGmac uchun shifrlash sozlamalari (DlmsClientSettings.Security) kerak.");
+        if (a == DlmsAuthentication.HighEcdsa || a > DlmsAuthentication.HighEcdsa)
+            throw new NotSupportedException($"{a} autentifikatsiyasi qo'llanmaydi.");
     }
 
     /// <summary>Mijoz hisoblagichga yuboradigan f(StoC).</summary>

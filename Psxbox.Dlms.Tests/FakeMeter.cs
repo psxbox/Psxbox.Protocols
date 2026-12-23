@@ -13,7 +13,7 @@ namespace Psxbox.Dlms.Tests;
 internal sealed class FakeMeter : IStream
 {
     private readonly Channel<byte> _rx = Channel.CreateUnbounded<byte>();
-    private readonly byte[] _clientAddress;
+    private byte[] _clientAddress;
     private readonly byte[] _serverAddress;
 
     private int _ns, _nr;
@@ -50,6 +50,90 @@ internal sealed class FakeMeter : IStream
     public byte[]? ReceivedClientChallenge { get; private set; }
     public byte[]? ReceivedClientSystemTitle { get; private set; }
     private bool _hlsPending;
+
+    // ---------------- Shifrlash (security suite 0) ----------------
+    public byte[] BlockCipherKey { get; set; } = [];
+    public byte[] AuthenticationKey { get; set; } = [];
+    /// <summary>Hisoblagich oxirgi qabul qilgan mijoz invocation counter'i.</summary>
+    public uint LastClientInvocationCounter { get; set; }
+    public uint ServerInvocationCounter { get; set; } = 0x100;
+    /// <summary>Hisoblagich javoblarida ishlatadigan siyosat (SC bitlari 0x10/0x20/0x30).</summary>
+    public byte ServerPolicy { get; set; } = 0x30;
+    /// <summary>Javobni bir marta eski IC bilan qaytarish (takroriy javob testi).</summary>
+    public bool ReplayServerCounter { get; set; }
+    /// <summary>Keyingi shifrlangan javobning oxirgi baytini buzish.</summary>
+    public bool CorruptNextResponse { get; set; }
+    public static readonly CosemAttribute InvocationCounterAttribute = new(CosemClass.Data, new ObisCode(0, 0, 43, 1, 0, 255), 2);
+    public bool CipheredAssociation { get; private set; }
+    public List<byte[]> ReceivedPlainApdus { get; } = [];
+    private byte[] _clientSystemTitle = [];
+
+    private static byte[] Cat(params byte[][] parts) => parts.SelectMany(x => x).ToArray();
+
+    private static byte[] Iv(byte[] title, uint ic) => [.. title, (byte)(ic >> 24), (byte)(ic >> 16), (byte)(ic >> 8), (byte)ic];
+
+    /// <summary>Test tomonida mustaqil yozilgan glo-ochish (faqat 0x30 va 0x10).</summary>
+    private byte[] Open(byte[] glo, byte[] senderTitle)
+    {
+        int p = 1;
+        int len = glo[p++];
+        if (len == 0x81) len = glo[p++];
+        else if (len == 0x82) { len = (glo[p] << 8) | glo[p + 1]; p += 2; }
+        byte sc = glo[p];
+        uint ic = (uint)((glo[p + 1] << 24) | (glo[p + 2] << 16) | (glo[p + 3] << 8) | glo[p + 4]);
+        if (ic <= LastClientInvocationCounter && LastClientInvocationCounter != 0)
+            throw new InvalidOperationException($"FakeMeter: IC {ic} eski (oxirgi {LastClientInvocationCounter})");
+        var data = glo[(p + 5)..(p + len)];
+        using var gcm = new System.Security.Cryptography.AesGcm(BlockCipherKey, 12);
+        byte[] plain;
+        if (sc == 0x30)
+        {
+            plain = new byte[data.Length - 12];
+            gcm.Decrypt(Iv(senderTitle, ic), data[..^12], data[^12..], plain, Cat([sc], AuthenticationKey));
+        }
+        else if (sc == 0x10)
+        {
+            plain = data[..^12];
+            gcm.Decrypt(Iv(senderTitle, ic), Array.Empty<byte>(), data[^12..], Array.Empty<byte>(), Cat([sc], AuthenticationKey, plain));
+        }
+        else throw new InvalidOperationException($"FakeMeter: SC 0x{sc:X2} qo'llanmaydi");
+        LastClientInvocationCounter = ic;
+        Objects[InvocationCounterAttribute] = DlmsData.UInt32(ic);
+        return plain;
+    }
+
+    private byte[] Seal(byte[] plain)
+    {
+        byte tag = plain[0] switch { 0x08 => 0x28, 0xC4 => 0xCC, 0xC5 => 0xCD, 0xC7 => 0xCF, var t => throw new InvalidOperationException($"glo yo'q: {t:X2}") };
+        uint ic = ReplayServerCounter ? ServerInvocationCounter - 1 : ServerInvocationCounter++;
+        ReplayServerCounter = false;
+        using var gcm = new System.Security.Cryptography.AesGcm(BlockCipherKey, 12);
+        byte sc = ServerPolicy;
+        byte[] payload;
+        if (sc == 0x30)
+        {
+            payload = new byte[plain.Length + 12];
+            gcm.Encrypt(Iv(ServerSystemTitle!, ic), plain, payload.AsSpan(0, plain.Length), payload.AsSpan(plain.Length), Cat([sc], AuthenticationKey).AsSpan());
+        }
+        else
+        {
+            payload = new byte[plain.Length + 12];
+            plain.CopyTo(payload, 0);
+            gcm.Encrypt(Iv(ServerSystemTitle!, ic), Array.Empty<byte>(), Array.Empty<byte>(), payload.AsSpan(plain.Length), Cat([sc], AuthenticationKey, plain).AsSpan());
+        }
+        if (CorruptNextResponse) { payload[^1] ^= 0x01; CorruptNextResponse = false; }
+        var w = new AxdrWriter();
+        w.WriteByte(tag).WriteLength(5 + payload.Length).WriteByte(sc).WriteUInt32(ic).WriteBytes(payload);
+        return w.ToArray();
+    }
+
+    private byte[] Gmac(byte[] challenge, byte[] title, uint ic)
+    {
+        using var gcm = new System.Security.Cryptography.AesGcm(BlockCipherKey, 12);
+        var tag = new byte[12];
+        gcm.Encrypt(Iv(title, ic), Array.Empty<byte>(), Array.Empty<byte>(), tag, Cat([0x10], AuthenticationKey, challenge));
+        return [0x10, (byte)(ic >> 24), (byte)(ic >> 16), (byte)(ic >> 8), (byte)ic, .. tag];
+    }
     public Conformance Conformance { get; set; } = Conformance.DefaultLn;
     /// <summary>Hisoblagich yuboradigan maksimal ma'lumot maydoni (HDLC segmentatsiya).</summary>
     public int MaxInfoTransmit { get; set; } = 128;
@@ -139,6 +223,7 @@ internal sealed class FakeMeter : IStream
     {
         if (!frame.Destination.AsSpan().SequenceEqual(_serverAddress))
             return; // boshqa hisoblagichga
+        _clientAddress = frame.Source; // javob shu mijozga
         switch (frame.Kind)
         {
             case HdlcFrameKind.Snrm:
@@ -197,6 +282,8 @@ internal sealed class FakeMeter : IStream
             case 0x60: return HandleAarq(apdu);
             case 0x62: Associated = false; return [0x63, 0x03, 0x80, 0x01, 0x00];
         }
+        if (CipheredAssociation)
+            return GloTag(apdu[0]) ? HandleCipheredApdu(apdu) : [0xD8, 0x01, 0x01];
         if (_hlsPending && apdu[0] == 0xC3) return HandleHlsReply(apdu);
         if (!Associated) return [0xD8, 0x01, 0x01];
         return apdu[0] switch
@@ -223,9 +310,15 @@ internal sealed class FakeMeter : IStream
         return fields;
     }
 
+    private static bool GloTag(byte t) => t is >= 0xC8 and <= 0xCF;
+
     private byte[] HandleAarq(byte[] apdu)
     {
         _hlsPending = false;
+        CipheredAssociation = false;
+        var all = ReadTopLevelTlv(apdu);
+        if (all[0xA1][^1] == 0x03)
+            return HandleCipheredAarq(all);
         if (HlsMechanism is { } mech)
         {
             var fields = ReadTopLevelTlv(apdu);
@@ -356,6 +449,79 @@ internal sealed class FakeMeter : IStream
         _blockOffset += size;
         if (last) _blockSource = null;
         return w.ToArray();
+    }
+
+    private byte[] HandleCipheredAarq(Dictionary<byte, byte[]> fields)
+    {
+        var a6 = fields[0xA6];
+        _clientSystemTitle = a6[2..(2 + a6[1])];
+        ReceivedClientSystemTitle = _clientSystemTitle;
+        var be = fields[0xBE];
+        var glo = be[2..(2 + be[1])];
+        if (glo[0] != 0x21) throw new InvalidOperationException("FakeMeter: glo-initiateRequest kutilgan edi");
+        byte[] initiate;
+        try
+        {
+            initiate = Open(glo, _clientSystemTitle);
+        }
+        catch (System.Security.Cryptography.AuthenticationTagMismatchException)
+        {
+            // kalit noto'g'ri: rejected-permanent, authentication-failure
+            return Hex.B("61 1F A1 09 06 07 60 85 74 05 08 01 03 A2 03 02 01 01 A3 05 A1 03 02 01 0D BE 06 04 04 0E 01 06 00");
+        }
+        if (initiate[0] != 0x01) throw new InvalidOperationException("FakeMeter: InitiateRequest emas");
+        byte mech = fields.TryGetValue(0x8B, out var mn) ? mn[^1] : (byte)0;
+        if (mech == 5)
+        {
+            var ac = fields[0xAC];
+            ReceivedClientChallenge = ac[2..(2 + ac[1])];
+            _hlsPending = true;
+        }
+        else Associated = true;
+        CipheredAssociation = true;
+
+        uint c = (uint)Conformance;
+        byte[] initiateResponse = [0x08, 0x00, 0x06, 0x5F, 0x1F, 0x04, 0x00, (byte)(c >> 16), (byte)(c >> 8), (byte)c, 0x04, 0xC8, 0x00, 0x07];
+        var sealedResponse = Seal(initiateResponse);
+        var body = new List<byte>();
+        body.AddRange(Hex.B("A1 09 06 07 60 85 74 05 08 01 03 A2 03 02 01 00"));
+        body.AddRange(mech == 5 ? Hex.B("A3 05 A1 03 02 01 0E") : Hex.B("A3 05 A1 03 02 01 00"));
+        body.AddRange([0xA4, (byte)(ServerSystemTitle!.Length + 2), 0x04, (byte)ServerSystemTitle.Length, .. ServerSystemTitle]);
+        if (mech == 5)
+        {
+            body.AddRange(Hex.B("88 02 07 80 89 07 60 85 74 05 08 02 05"));
+            body.AddRange([0xAA, (byte)(HlsServerChallenge.Length + 2), 0x80, (byte)HlsServerChallenge.Length, .. HlsServerChallenge]);
+        }
+        body.AddRange([0xBE, (byte)(sealedResponse.Length + 2), 0x04, (byte)sealedResponse.Length, .. sealedResponse]);
+        return [0x61, (byte)body.Count, .. body];
+    }
+
+    private byte[] HandleCipheredApdu(byte[] glo)
+    {
+        var plain = Open(glo, _clientSystemTitle);
+        ReceivedPlainApdus.Add(plain);
+        byte[] response;
+        if (_hlsPending && plain[0] == 0xC3) response = HandleGmacReply(plain);
+        else if (!Associated) return [0xD8, 0x01, 0x01];
+        else response = plain[0] switch { 0xC0 => HandleGet(plain), 0xC3 => HandleAction(plain), _ => [0xD8, 0x02, 0x02] };
+        return response[0] == 0xD8 ? response : Seal(response);
+    }
+
+    private byte[] HandleGmacReply(byte[] apdu)
+    {
+        var r = new AxdrReader(apdu);
+        r.ReadByte(); r.ReadByte();
+        byte iid = r.ReadByte();
+        r.ReadUInt16(); r.ReadBytes(6); r.ReadByte();
+        var param = r.ReadByte() != 0 ? r.ReadData().ToBytes() : [];
+        uint ic = (uint)((param[1] << 24) | (param[2] << 16) | (param[3] << 8) | param[4]);
+        if (!param.AsSpan().SequenceEqual(Gmac(HlsServerChallenge, _clientSystemTitle, ic)))
+            return [0xC7, 0x01, iid, (byte)ActionResult.ReadWriteDenied, 0x00];
+        _hlsPending = false;
+        Associated = true;
+        var reply = Gmac(ReceivedClientChallenge!, ServerSystemTitle!, ServerInvocationCounter++);
+        if (HlsWrongServerResponse) reply[^1] ^= 0xFF;
+        return [0xC7, 0x01, iid, 0x00, 0x01, 0x00, 0x09, (byte)reply.Length, .. reply];
     }
 
     /// <summary>Test tomonida mustaqil yozilgan HLS funksiyalari (Green Book formulalari).</summary>
