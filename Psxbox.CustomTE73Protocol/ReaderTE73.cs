@@ -29,14 +29,11 @@ public class ReaderTE73(IStream stream)
     /// </summary>
     /// <param name="id">Meter ID — 12 tagacha raqam; qisqasi chapdan nol bilan to'ldiriladi</param>
     /// <param name="register">Register (DI3 DI2 DI1 DI0) — 8 ta hex belgi, masalan 00010000</param>
-    /// <param name="ignoreLastBit">Eng yuqori (ishora) bitni tashlab yuborish — natija doim musbat</param>
-    /// <param name="signed">Eng yuqori bit ishora: 1 bo'lsa natija "-" bilan qaytadi.
-    /// <paramref name="ignoreLastBit"/> dan ustun</param>
+    /// <param name="signed">Eng yuqori bit ishora: 1 bo'lsa natija "-" bilan qaytadi</param>
     /// <returns>Kasr nuqtasiz qiymat string sifatida</returns>
     /// <exception cref="ArgumentException">ID yoki register formati noto'g'ri</exception>
     /// <exception cref="Exception">Javob noto'g'ri yoki hisoblagich xato qaytardi</exception>
-    public async Task<string> ReadDataAsync(string id, string register, bool ignoreLastBit = false,
-        bool signed = false)
+    public async Task<string> ReadDataAsync(string id, string register, bool signed = false)
     {
         var meterId = EncodeAddress(id);
         var encodedRegister = EncodeRegister(register);
@@ -70,7 +67,7 @@ public class ReaderTE73(IStream stream)
             throw new Exception($"Register {register} uchun javobda ma'lumot yo'q");
         }
 
-        return DecodeValue(data[RegisterLength..], ignoreLastBit, signed);
+        return DecodeValue(data[RegisterLength..], signed);
     }
 
     /// <summary>Bitta javob freymini o'qiydi; ID, CS va yakuniy baytni tekshiradi.</summary>
@@ -189,15 +186,15 @@ public class ReaderTE73(IStream stream)
     }
 
     /// <summary>Freymdagi ma'lumot baytlarini (kichik bayt oldin, +0x33) raqamlar qatoriga aylantiradi.</summary>
-    public static string DecodeValue(byte[] bytes, bool ignoreLastBit = false, bool signed = false)
+    public static string DecodeValue(byte[] bytes, bool signed = false)
     {
         // Explicit Enumerable.Reverse to avoid binding to Array.Reverse (void)
         var decoded = Enumerable.Reverse(bytes).Select(x => (byte)(x - DataOffset)).ToArray();
 
         bool negative = false;
-        if ((ignoreLastBit || signed) && decoded.Length > 0)
+        if (signed && decoded.Length > 0)
         {
-            negative = signed && (decoded[0] & 0x80) != 0;
+            negative = (decoded[0] & 0x80) != 0;
             decoded[0] &= 0x7F;
         }
 
