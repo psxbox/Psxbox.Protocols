@@ -32,7 +32,8 @@ public class ReaderTE73(IStream stream)
     /// <param name="signed">Eng yuqori bit ishora: 1 bo'lsa natija "-" bilan qaytadi</param>
     /// <returns>Kasr nuqtasiz qiymat string sifatida</returns>
     /// <exception cref="ArgumentException">ID yoki register formati noto'g'ri</exception>
-    /// <exception cref="Exception">Javob noto'g'ri yoki hisoblagich xato qaytardi</exception>
+    /// <exception cref="TE73ResponseException">Hisoblagich qiymat o'rniga xato qaytardi</exception>
+    /// <exception cref="Exception">Javob freymi noto'g'ri</exception>
     public async Task<string> ReadDataAsync(string id, string register, bool signed = false)
     {
         var meterId = EncodeAddress(id);
@@ -49,12 +50,12 @@ public class ReaderTE73(IStream stream)
                 break;
             case ReadError:
                 var error = data.Length > 0 ? (byte)(data[0] - DataOffset) : (byte)0;
-                throw new Exception($"Hisoblagich xato qaytardi (register {register}): " +
-                    $"{DescribeError(error)} (ERR={error:X2})");
+                throw new TE73ResponseException($"Hisoblagich xato qaytardi (register {register}): " +
+                    $"{DescribeError(error)} (ERR={error:X2})", error);
             case ReadResponseWithMore:
-                throw new Exception($"Register {register} javobi bir nechta freymdan iborat — qo'llab-quvvatlanmaydi");
+                throw new TE73ResponseException($"Register {register} javobi bir nechta freymdan iborat — qo'llab-quvvatlanmaydi");
             default:
-                throw new Exception($"Javob funksiya codi: {command:X2}");
+                throw new TE73ResponseException($"Javob funksiya codi: {command:X2}");
         }
 
         if (data.Length < RegisterLength || !data.AsSpan(0, RegisterLength).SequenceEqual(encodedRegister))
@@ -64,7 +65,7 @@ public class ReaderTE73(IStream stream)
 
         if (data.Length == RegisterLength)
         {
-            throw new Exception($"Register {register} uchun javobda ma'lumot yo'q");
+            throw new TE73ResponseException($"Register {register} uchun javobda ma'lumot yo'q");
         }
 
         return DecodeValue(data[RegisterLength..], signed);

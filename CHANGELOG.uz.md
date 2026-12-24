@@ -10,7 +10,7 @@
 
 - TE73: so'rov oldidan DL/T 645-2007 talab qilgan 4 ta `FE` bayti yuboriladi
 - TE73: 12 raqamdan qisqa ID nol bilan to'ldiriladi; noto'g'ri ID/register yuborishdan oldin xato beradi
-- TE73: `D1` javobidagi xato kodi izohi bilan chiqariladi
+- TE73: `D1` javobidagi xato kodi izohi bilan `TE73ResponseException` sifatida chiqariladi — aloqa xatosidan farqlash mumkin
 - TE73 README: registerlar, ID formati va port sozlamalari standartga moslandi
 
 ---
